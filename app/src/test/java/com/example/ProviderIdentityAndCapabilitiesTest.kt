@@ -56,7 +56,7 @@ class ProviderIdentityAndCapabilitiesTest {
         val av1 = AnimeProviderId.ANIMEAV1.catalogFilterCapabilities.normalize(requested)
         assertEquals(requested, av1)
 
-        listOf(AnimeProviderId.JKANIME, AnimeProviderId.TIOANIME, AnimeProviderId.MONOSCHINOS)
+        listOf(AnimeProviderId.TIOANIME, AnimeProviderId.MONOSCHINOS)
             .forEach { provider ->
                 val normalized = provider.catalogFilterCapabilities.normalize(requested)
                 assertEquals(1, normalized.page)
@@ -73,12 +73,6 @@ class ProviderIdentityAndCapabilitiesTest {
                 assertEquals(AnimeGenreFilter.ACTION, catalogFilters.genre)
                 assertEquals(2, catalogFilters.page)
             }
-
-        val hentai = AnimeProviderId.HENTAILA.catalogFilterCapabilities.normalize(requested)
-        assertEquals(1, hentai.page)
-        assertEquals(AnimeGenreFilter.ALL, hentai.genre)
-        assertTrue(!AnimeProviderId.HENTAILA.catalogFilterCapabilities.supportsPage(""))
-        assertTrue(!AnimeProviderId.HENTAILA.catalogFilterCapabilities.supportsPage("blue"))
     }
 
     @Test

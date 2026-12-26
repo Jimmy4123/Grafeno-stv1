@@ -51,7 +51,9 @@ import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -79,9 +81,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import com.example.core.network.UrlSecurity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -194,6 +198,7 @@ fun SearchScreen(
                     contentBottomPadding = contentBottomPadding,
                 )
             } else {
+                val context = LocalContext.current
                 SearchResultsGrid(
                     state = state,
                     gridState = resultsGridState,
@@ -202,11 +207,32 @@ fun SearchScreen(
                     contentBottomPadding = contentBottomPadding,
                     onRefresh = viewModel::refresh,
                     onClearFilters = viewModel::clearAllFilters,
+                    onSwitchProvider = viewModel::switchToSuggestedProvider,
+                    onVerifyInWebView = viewModel::openVerificationWebView,
+                    onOpenExternalUrl = { url ->
+                        if (!UrlSecurity.openExternalHttpsUrl(context, url)) {
+                            showDirectLinkDialog = true
+                        }
+                    },
                     onOpenLink = { showDirectLinkDialog = true },
                     onOpenAnime = onOpenAnime,
                     onLoadNextPage = viewModel::loadNextPage,
                 )
             }
+        }
+
+        state.verificationRequest?.let { req ->
+            ProviderVerificationWebViewDialog(
+                providerId = req.providerId,
+                initialUrl = req.url,
+                filter = req.filter,
+                onCatalogLoaded = viewModel::applyVerifiedCatalogPage,
+                onRetryHttp = {
+                    viewModel.dismissVerificationWebView()
+                    viewModel.refresh()
+                },
+                onDismiss = viewModel::dismissVerificationWebView,
+            )
         }
 
         // Floating sticky header (search pill + filter toggle + collapsible filter panel + active filter strip)
@@ -259,13 +285,7 @@ fun SearchScreen(
             ) {
                 AnimeProviderId.entries.forEach { provider ->
                     val selected = state.providerId == provider
-                    val label = when (provider) {
-                        AnimeProviderId.ANIMEAV1 -> "AnimeAV1"
-                        AnimeProviderId.JKANIME -> "JKAnime"
-                        AnimeProviderId.TIOANIME -> "TioAnime"
-                        AnimeProviderId.MONOSCHINOS -> "MonosChinos"
-                        AnimeProviderId.HENTAILA -> "HentaiLA"
-                    }
+                    val label = provider.displayName
                     Surface(
                         shape = tokens.shapes.pill,
                         color = if (selected) preset.primaryAccent else preset.glassSurface,
@@ -1142,6 +1162,9 @@ private fun SearchResultsGrid(
     contentBottomPadding: Dp,
     onRefresh: () -> Unit,
     onClearFilters: () -> Unit,
+    onSwitchProvider: () -> Unit,
+    onVerifyInWebView: () -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
     onOpenLink: () -> Unit,
     onOpenAnime: (AnimeSummary) -> Unit,
     onLoadNextPage: () -> Unit,
@@ -1227,13 +1250,59 @@ private fun SearchResultsGrid(
             }
         } else if (state.errorMessage != null && state.results.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
+                val errorState = state.errorState
+                val suggested = errorState?.suggestedProviderId
+                val externalUrl = errorState?.externalUrl
+                val canVerify = errorState?.canVerifyInWebView == true
                 CatalogFallbackHeroCard(
-                    title = "No se pudo consultar el catálogo",
-                    description = state.errorMessage,
+                    title = errorState?.title ?: "No se pudo consultar el catálogo",
+                    description = errorState?.description ?: state.errorMessage,
+                    technicalHint = errorState?.technicalHint,
                     isError = true,
-                    onPrimaryClick = onRefresh,
-                    onSearchClick = onClearFilters,
-                    onLinkClick = onOpenLink,
+                    primaryLabel = when {
+                        canVerify -> "Verificar"
+                        suggested != null -> "Usar ${suggested.displayName}"
+                        else -> "Reintentar"
+                    },
+                    primaryIcon = when {
+                        canVerify -> Icons.Rounded.Shield
+                        suggested != null -> Icons.Rounded.SwapHoriz
+                        else -> Icons.Rounded.Refresh
+                    },
+                    primaryTestTag = when {
+                        canVerify -> "fallback_verify_webview_button"
+                        suggested != null -> "fallback_switch_provider_button"
+                        else -> "fallback_retry_button"
+                    },
+                    onPrimaryClick = when {
+                        canVerify -> onVerifyInWebView
+                        suggested != null -> onSwitchProvider
+                        else -> onRefresh
+                    },
+                    secondaryLabel = when {
+                        suggested != null && canVerify -> "Usar ${suggested.displayName}"
+                        suggested != null -> "Reintentar"
+                        else -> "Limpiar"
+                    },
+                    secondaryIcon = when {
+                        suggested != null && canVerify -> Icons.Rounded.SwapHoriz
+                        suggested != null -> Icons.Rounded.Refresh
+                        else -> Icons.Rounded.Close
+                    },
+                    secondaryTestTag = when {
+                        suggested != null && canVerify -> "fallback_switch_provider_button"
+                        suggested != null -> "fallback_retry_button"
+                        else -> "fallback_clear_button"
+                    },
+                    onSearchClick = when {
+                        suggested != null && canVerify -> onSwitchProvider
+                        suggested != null -> onRefresh
+                        else -> onClearFilters
+                    },
+                    linkLabel = if (externalUrl != null) "Abrir en navegador" else "Enlace HTTPS",
+                    onLinkClick = {
+                        if (externalUrl != null) onOpenExternalUrl(externalUrl) else onOpenLink()
+                    },
                 )
             }
         } else if (!state.isLoading && state.results.isEmpty()) {

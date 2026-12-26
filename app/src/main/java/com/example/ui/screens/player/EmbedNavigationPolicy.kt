@@ -83,6 +83,13 @@ object EmbedNavigationPolicy {
         return pathA == pathB
     }
 
+    private fun hasCompatibleDocumentQuery(candidate: String, referenceEmbedUrl: String): Boolean {
+        val a = candidate.substringBefore('#').toHttpUrlOrNull() ?: return false
+        val b = referenceEmbedUrl.substringBefore('#').toHttpUrlOrNull() ?: return false
+        if (b.encodedQuery == null && a.encodedQuery == null) return true
+        return a.encodedQuery == b.encodedQuery
+    }
+
     fun isIgnorableNetworkError(description: String): Boolean =
         ignorableNetworkErrorTokens.any { description.contains(it, ignoreCase = true) }
 
@@ -128,7 +135,7 @@ object EmbedNavigationPolicy {
 
     /**
      * Decides whether an HTTP/network error inside WebView truly represents a
-     * broken embed server rather than a failing favicon, script, ad, or JS challenge.
+     * broken embed server rather than a failing favicon, script, ad, XHR, or JS challenge.
      */
     fun shouldTriggerFailover(
         isForMainFrame: Boolean,
@@ -163,6 +170,20 @@ object EmbedNavigationPolicy {
             return false
         }
         if (!isExactDocumentUrl(requestUrl, currentEmbedUrl)) {
+            return false
+        }
+        // Prevent subresources/XHR/nested iframes sharing the same path (e.g. /embed?id=a vs /embed?ping=b)
+        // from triggering a false "Iframe HTTP 404" failover.
+        val isExplicitDocumentDest = secFetchDest.equals("iframe", ignoreCase = true) ||
+            secFetchDest.equals("document", ignoreCase = true)
+        if (!hasCompatibleDocumentQuery(requestUrl, currentEmbedUrl) && !isExplicitDocumentDest) {
+            return false
+        }
+        if (isExplicitDocumentDest &&
+            !hasCompatibleDocumentQuery(requestUrl, currentEmbedUrl) &&
+            currentEmbedUrl.substringBefore('#').toHttpUrlOrNull()?.encodedQuery != null &&
+            requestUrl.substringBefore('#').toHttpUrlOrNull()?.encodedQuery != null
+        ) {
             return false
         }
         return when (statusCode) {

@@ -7,6 +7,8 @@ import com.example.domain.model.AnimeProviderId
 import com.example.domain.model.CatalogFilterQuery
 import com.example.domain.model.CatalogPage
 import com.example.domain.model.EpisodeSources
+import com.example.domain.model.ProviderBlockReason
+import com.example.domain.model.ProviderFailureDiagnostics
 import com.example.domain.model.VideoSource
 import java.io.IOException
 
@@ -15,8 +17,7 @@ interface AnimeProviderAdapter {
 
     suspend fun canonicalAnimeUrlForSlug(slug: String): String {
         val path = when (providerId) {
-            AnimeProviderId.ANIMEAV1, AnimeProviderId.HENTAILA -> "/media/$slug"
-            AnimeProviderId.JKANIME -> "/$slug/"
+            AnimeProviderId.ANIMEAV1 -> "/media/$slug"
             AnimeProviderId.TIOANIME, AnimeProviderId.MONOSCHINOS -> "/anime/$slug"
         }
         return "${providerId.baseUrl}$path"
@@ -48,7 +49,12 @@ class ProviderUnavailableException(
     val providerId: AnimeProviderId,
     val statusCode: Int,
     cause: Throwable,
-) : IOException("${providerId.key} no está disponible (HTTP $statusCode).", cause)
+    val diagnostics: ProviderFailureDiagnostics = ProviderFailureDiagnostics(
+        providerId = providerId,
+        statusCode = statusCode,
+        reason = if (statusCode == 429) ProviderBlockReason.RATE_LIMITED else ProviderBlockReason.WAF_OR_FORBIDDEN,
+    ),
+) : IOException(diagnostics.userExplanation(), cause)
 
 class UnsupportedProviderOperationException(
     val providerId: AnimeProviderId,
@@ -141,7 +147,18 @@ class AnimeProviderRegistry(adapters: List<AnimeProviderAdapter>) {
     ): T = try {
         operation()
     } catch (e: ScraperException.Blocked) {
-        throw ProviderUnavailableException(providerId, e.statusCode, e)
+        throw ProviderUnavailableException(
+            providerId = providerId,
+            statusCode = e.statusCode,
+            cause = e,
+            diagnostics = ProviderFailureDiagnostics(
+                providerId = providerId,
+                statusCode = e.statusCode.takeIf { it > 0 },
+                reason = e.reason,
+                serverLabel = e.serverLabel,
+                retryAfterSeconds = e.retryAfterSeconds,
+            ),
+        )
     }
 }
 

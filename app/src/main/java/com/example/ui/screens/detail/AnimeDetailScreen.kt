@@ -308,7 +308,9 @@ fun AnimeDetailScreen(
 
                 // 4. Technical Metadata Card (3 clean monospaced key-value rows)
                 item {
-                    val categoryLabel = TelemetryCategory.fromCategoryId(detail.categoryId).label
+                    val categoryLabel = detail.categoryName.ifBlank {
+                        TelemetryCategory.fromCategoryId(detail.categoryId).label
+                    }
                     val statusText = detail.status?.takeIf { it.isNotBlank() } ?: "Disponible"
                     val scoreSuffix = detail.score?.let { " • ★ ${String.format("%.2f", it)}" }.orEmpty()
                     val genresText = if (detail.genres.isNotEmpty()) {
@@ -337,7 +339,7 @@ fun AnimeDetailScreen(
                             )
                             MetadataKeyValueLine(
                                 label = "Origen y catálogo:",
-                                value = "animeav1.com • $totalEpisodes eps$malSuffix$savedLabel",
+                                value = "${detail.providerId.domains.firstOrNull() ?: detail.providerId.displayName} • $totalEpisodes eps$malSuffix$savedLabel",
                             )
                         }
                     }
@@ -465,11 +467,12 @@ private fun DetailTopOverlayBar(
     val preset = LocalArcticTheme.current
     var showStatusMenu by remember { mutableStateOf(false) }
 
-    val categoryBadgeLabel = when (TelemetryCategory.fromCategoryId(detail.categoryId)) {
-        TelemetryCategory.MOVIES -> "PELÍCULAS"
-        TelemetryCategory.SERIES -> "SERIES"
-        TelemetryCategory.OVAS_SPECIALS -> "OVAS / ESP"
-    }
+    val categoryBadgeLabel = detail.categoryName.takeIf { it.isNotBlank() }?.uppercase()
+        ?: when (TelemetryCategory.fromCategoryId(detail.categoryId)) {
+            TelemetryCategory.MOVIES -> "PELÍCULAS"
+            TelemetryCategory.SERIES -> "SERIES"
+            TelemetryCategory.OVAS_SPECIALS -> "OVAS / ESP"
+        }
     val categoryIcon = when (TelemetryCategory.fromCategoryId(detail.categoryId)) {
         TelemetryCategory.MOVIES -> Icons.Rounded.Movie
         TelemetryCategory.SERIES -> Icons.Rounded.Tv
@@ -609,7 +612,7 @@ private fun HeroBannerHeader(
     val badgeThree = when {
         detail.status != null && detail.score != null -> "★ ${String.format("%.1f", detail.score)}"
         detail.malId != null -> "MAL #${detail.malId}"
-        else -> "AnimeAV1"
+        else -> detail.providerId.displayName
     }
 
     Box(

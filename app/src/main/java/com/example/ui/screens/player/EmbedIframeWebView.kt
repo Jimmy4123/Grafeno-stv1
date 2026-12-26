@@ -382,6 +382,9 @@ fun EmbedIframeWebView(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
+            if (renderRecoveryCount > 0) {
+                setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+            }
             setBackgroundColor(android.graphics.Color.BLACK)
             val targetWebView = this
             CookieManager.getInstance().apply {
@@ -518,6 +521,16 @@ fun EmbedIframeWebView(
                         statusCode = code,
                         secFetchDest = secFetchDest,
                     )
+                    PlayerLogger.w(
+                        "iframe_http_error",
+                        mapOf(
+                            "url" to reqUrl,
+                            "status" to code,
+                            "mainFrame" to (request?.isForMainFrame == true),
+                            "secFetchDest" to (secFetchDest ?: "<none>"),
+                            "shouldFail" to shouldFail,
+                        ),
+                    )
                     if (!didTriggerError && shouldFail) {
                         didTriggerError = true
                         currentOnEmbedFailed("Iframe HTTP $code", code)
@@ -542,6 +555,17 @@ fun EmbedIframeWebView(
                         statusCode = null,
                         errorDescription = desc,
                         secFetchDest = secFetchDest,
+                    )
+                    PlayerLogger.w(
+                        "iframe_network_error",
+                        mapOf(
+                            "url" to reqUrl,
+                            "code" to error?.errorCode,
+                            "desc" to desc,
+                            "mainFrame" to (request?.isForMainFrame == true),
+                            "secFetchDest" to (secFetchDest ?: "<none>"),
+                            "shouldFail" to shouldFail,
+                        ),
                     )
                     if (!didTriggerError && shouldFail) {
                         didTriggerError = true
@@ -605,7 +629,7 @@ fun EmbedIframeWebView(
                     // Defer Compose state change until after Chromium unwinds this native callback.
                     mainHandler.post {
                         if (!isDisposedRef.get()) {
-                            if (renderRecoveryCount < 2) {
+                            if (renderRecoveryCount < 1) {
                                 renderRecoveryCount++
                             } else if (!didTriggerError) {
                                 didTriggerError = true

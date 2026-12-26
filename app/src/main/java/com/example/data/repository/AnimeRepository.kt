@@ -19,8 +19,6 @@ import com.example.data.remote.firebase.FirestoreSyncCoordinator
 import com.example.data.scraper.AnimeAv1RemoteDataSource
 import com.example.data.scraper.AnimeAv1ProviderAdapter
 import com.example.data.scraper.AnimeProviderRegistry
-import com.example.data.scraper.HentaiLaProviderAdapter
-import com.example.data.scraper.JkAnimeProviderAdapter
 import com.example.data.scraper.MonosChinosProviderAdapter
 import com.example.data.scraper.ProviderEpisodeOptions
 import com.example.data.scraper.TioAnimeProviderAdapter
@@ -70,10 +68,8 @@ class AnimeRepository(
     private val providerRegistry: AnimeProviderRegistry = AnimeProviderRegistry(
         listOf(
             AnimeAv1ProviderAdapter(remote) { preferences.settingsFlow.first().baseUrl },
-            JkAnimeProviderAdapter(httpClient),
             TioAnimeProviderAdapter(httpClient),
             MonosChinosProviderAdapter(httpClient),
-            HentaiLaProviderAdapter(httpClient),
         ),
     ),
     private val cloudSync: FirestoreSyncCoordinator? = null,

@@ -16,13 +16,13 @@ class PlayerEpisodeRestorationTest {
     fun `restored non-initial episode waits for canonical provider episode list`() = runTest {
         val delayedEpisodes = CompletableDeferred<List<EpisodeItem>>()
         val loadingStarted = CompletableDeferred<Unit>()
-        val restoredUrl = "https://jkanime.net/blue-season/4/"
+        val restoredUrl = "https://tioanime.com/ver/blue-season-4"
         val result = async {
             resolveCanonicalEpisodeUrl(
-                providerId = AnimeProviderId.JKANIME,
+                providerId = AnimeProviderId.TIOANIME,
                 episodeNumber = 4,
                 requestedInitialEpisode = 1,
-                initialCanonicalEpisodeUrl = "https://jkanime.net/blue-season/1/",
+                initialCanonicalEpisodeUrl = "https://tioanime.com/ver/blue-season-1",
                 loadedEpisodes = emptyList(),
             ) {
                 loadingStarted.complete(Unit)

@@ -362,7 +362,14 @@ class AnimeAv1RemoteDataSource(
 
         // All embed links (HLS, UPNShare, PDrain, Mega, MP4Upload, TeraBox, etc.)
         // are loaded as unmodified iframe players with exact source.url.
-        val probe = httpClient.probeUrl(safeSourceUrl, defaultHeaders, useRangeHeader = true)
+        // Probe as a document GET without Range because many embed hosts reject Range with 404/405/416.
+        val embedProbeHeaders = defaultHeaders + mapOf(
+            "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Sec-Fetch-Dest" to "iframe",
+            "Sec-Fetch-Mode" to "navigate",
+            "Sec-Fetch-Site" to "cross-site",
+        )
+        val probe = httpClient.probeUrl(safeSourceUrl, embedProbeHeaders, useRangeHeader = false)
         val exactEmbedPlayback = ResolvedPlayback.WebEmbed(
             embedUrl = source.url,
             headers = defaultHeaders,
@@ -370,33 +377,44 @@ class AnimeAv1RemoteDataSource(
             note = null,
         )
 
-        val isConfirmedNotFound = probe.statusCode == 404 || probe.statusCode == 410
-        return if (isConfirmedNotFound) {
-            PreparedServerEntry(
-                source = source,
-                playback = exactEmbedPlayback,
-                healthState = ServerHealthState.UNHEALTHY,
-                statusCode = probe.statusCode,
-                latencyMs = probe.latencyMs,
-                healthScore = 0.05f,
-                diagnosticNote = "HTTP ${probe.statusCode} (disponible manualmente)",
-            )
-        } else {
-            val note = when {
-                probe.isReachable -> "Iframe listo (${probe.latencyMs} ms)"
-                probe.statusCode > 0 -> "Iframe listo (HTTP ${probe.statusCode})"
-                else -> "Iframe listo"
-            }
-            PreparedServerEntry(
-                source = source,
-                playback = exactEmbedPlayback,
-                healthState = ServerHealthState.EMBED_READY,
-                statusCode = probe.statusCode.takeIf { it > 0 },
-                latencyMs = probe.latencyMs.takeIf { it > 0L },
-                healthScore = if (probe.isReachable) priorHealthScore else (priorHealthScore * 0.8f),
-                diagnosticNote = note,
+        val isTioReferer = runCatching {
+            val host = URI(cleanBase).host.orEmpty()
+            AnimeProviderId.TIOANIME.acceptsHost(host)
+        }.getOrDefault(false)
+        val isSuperficialNotFound = probe.statusCode == 404 || probe.statusCode == 410
+        val note = when {
+            probe.isReachable -> "Iframe listo (${probe.latencyMs} ms)"
+            isSuperficialNotFound -> "Sondeo HTTP ${probe.statusCode} (sin confirmar en iframe)"
+            probe.statusCode > 0 -> "Iframe listo (HTTP ${probe.statusCode})"
+            else -> "Iframe listo"
+        }
+        if (isTioReferer) {
+            TioAnimeLogger.d(
+                "probe_embed",
+                mapOf(
+                    "server" to source.server,
+                    "url" to safeSourceUrl,
+                    "finalUrl" to probe.finalUrl,
+                    "redirected" to (probe.finalUrl != safeSourceUrl),
+                    "status" to probe.statusCode,
+                    "latencyMs" to probe.latencyMs,
+                    "validation" to if (probe.isReachable) "reachable" else "unconfirmed_keep_embed",
+                ),
             )
         }
+        return PreparedServerEntry(
+            source = source,
+            playback = exactEmbedPlayback,
+            healthState = ServerHealthState.EMBED_READY,
+            statusCode = probe.statusCode.takeIf { it > 0 },
+            latencyMs = probe.latencyMs.takeIf { it > 0L },
+            healthScore = when {
+                probe.isReachable -> priorHealthScore
+                isSuperficialNotFound -> (priorHealthScore * 0.45f).coerceAtLeast(0.15f)
+                else -> priorHealthScore * 0.8f
+            },
+            diagnosticNote = note,
+        )
     }
 
     suspend fun testConnection(baseUrl: String): Result<Int> = runCatching {

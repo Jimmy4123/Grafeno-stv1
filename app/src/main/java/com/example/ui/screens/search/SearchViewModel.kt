@@ -4,9 +4,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.core.concurrency.AppDispatchers
+import com.example.core.network.ScraperException
+import com.example.core.network.UrlSecurity
 import com.example.data.local.SavedAnimeEntity
 import com.example.data.local.SearchHistoryEntity
 import com.example.data.repository.AnimeRepository
+import com.example.data.scraper.ProviderUnavailableException
 import com.example.domain.model.AnimeCategory
 import com.example.domain.model.AnimeProviderId
 import com.example.domain.model.AnimeGenreFilter
@@ -15,6 +18,7 @@ import com.example.domain.model.AnimeSummary
 import com.example.domain.model.CatalogFilterQuery
 import com.example.domain.model.CatalogSortOrder
 import com.example.domain.model.PaginationInfo
+import com.example.domain.model.ProviderFailureDiagnostics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -28,6 +32,23 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+data class ProviderVerificationRequest(
+    val providerId: AnimeProviderId,
+    val url: String,
+    val filter: CatalogFilterQuery,
+    val autoOpened: Boolean,
+)
+
+data class CatalogErrorState(
+    val title: String,
+    val description: String,
+    val technicalHint: String? = null,
+    val failedProviderId: AnimeProviderId,
+    val suggestedProviderId: AnimeProviderId? = null,
+    val externalUrl: String? = null,
+    val canVerifyInWebView: Boolean = false,
+)
+
 data class SearchUiState(
     val filter: CatalogFilterQuery = CatalogFilterQuery(),
     val providerId: AnimeProviderId = AnimeProviderId.ANIMEAV1,
@@ -37,6 +58,8 @@ data class SearchUiState(
     val results: List<AnimeSummary> = emptyList(),
     val pagination: PaginationInfo = PaginationInfo(1, 20, 1, 0),
     val errorMessage: String? = null,
+    val errorState: CatalogErrorState? = null,
+    val verificationRequest: ProviderVerificationRequest? = null,
     val hasExecutedSearch: Boolean = false,
     val compactGrid: Boolean = false,
 ) {
@@ -88,11 +111,61 @@ class SearchViewModel(
                 results = emptyList(),
                 pagination = PaginationInfo(1, 20, 1, 0),
                 errorMessage = null,
+                errorState = null,
+                verificationRequest = null,
                 hasExecutedSearch = false,
             )
         }
         if (!providerId.supportsCatalog && _uiState.value.filter.query.isBlank()) return
         executeSearch(reset = true, recordHistory = false)
+    }
+
+    fun switchToSuggestedProvider() {
+        val suggested = _uiState.value.errorState?.suggestedProviderId
+            ?: _uiState.value.providerId.suggestedCatalogFallback()
+            ?: return
+        selectProvider(suggested)
+    }
+
+    fun openVerificationWebView() {
+        val state = _uiState.value
+        val provider = state.errorState?.failedProviderId ?: state.providerId
+        val url = ProviderVerificationPolicy.verificationUrlFor(provider, state.filter) ?: return
+        _uiState.update {
+            it.copy(
+                verificationRequest = ProviderVerificationRequest(
+                    providerId = provider,
+                    url = url,
+                    filter = state.filter,
+                    autoOpened = false,
+                ),
+            )
+        }
+    }
+
+    fun dismissVerificationWebView() {
+        _uiState.update { it.copy(verificationRequest = null) }
+    }
+
+    fun applyVerifiedCatalogPage(page: com.example.domain.model.CatalogPage) {
+        val request = _uiState.value.verificationRequest ?: return
+        if (_uiState.value.providerId != request.providerId) {
+            _uiState.update { it.copy(verificationRequest = null) }
+            return
+        }
+        _uiState.update { state ->
+            state.copy(
+                filter = state.filter.copy(page = page.pagination.currentPage),
+                isLoading = false,
+                isLoadingMore = false,
+                results = page.items,
+                pagination = page.pagination,
+                errorMessage = null,
+                errorState = null,
+                verificationRequest = null,
+                hasExecutedSearch = true,
+            )
+        }
     }
 
     fun updateQuery(newQuery: String) {
@@ -106,6 +179,7 @@ class SearchViewModel(
                 ),
                 isFiltersExpanded = if (shouldCollapseFilters) false else state.isFiltersExpanded,
                 errorMessage = null,
+                errorState = null,
             )
         }
         debounceJob?.cancel()
@@ -120,6 +194,7 @@ class SearchViewModel(
                     pagination = PaginationInfo(1, 20, 1, 0),
                     hasExecutedSearch = false,
                     errorMessage = null,
+                    errorState = null,
                 )
             }
             return
@@ -245,6 +320,7 @@ class SearchViewModel(
                 results = emptyList(),
                 pagination = PaginationInfo(1, 20, 1, 0),
                 errorMessage = null,
+                errorState = null,
                 hasExecutedSearch = false,
             )
         }
@@ -277,6 +353,7 @@ class SearchViewModel(
                 filter = normalizedFilter,
                 isFiltersExpanded = if (collapseFilters) false else it.isFiltersExpanded,
                 errorMessage = null,
+                errorState = null,
             )
         }
         if (!normalizedFilter.hasAnyFilterOrQuery ||
@@ -322,6 +399,7 @@ class SearchViewModel(
                     isLoading = reset,
                     isLoadingMore = !reset,
                     errorMessage = null,
+                    errorState = null,
                     hasExecutedSearch = true,
                 )
             }
@@ -348,6 +426,7 @@ class SearchViewModel(
                         results = merged,
                         pagination = page.pagination,
                         errorMessage = null,
+                        errorState = null,
                         hasExecutedSearch = true,
                     )
                 }
@@ -358,17 +437,107 @@ class SearchViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                if (_uiState.value.providerId != current.providerId) return@launch
+                val activeNow = _uiState.value.filter.copy(query = _uiState.value.filter.query.trim(), page = targetPage)
+                if (_uiState.value.providerId != current.providerId || activeNow != requestFilter) return@launch
+                val mappedError = mapCatalogError(current.providerId, err)
+                val autoVerification = if (shouldAutoOpenVerification(err)) {
+                    ProviderVerificationPolicy.verificationUrlFor(current.providerId, requestFilter)?.let { url ->
+                        ProviderVerificationRequest(
+                            providerId = current.providerId,
+                            url = url,
+                            filter = requestFilter,
+                            autoOpened = true,
+                        )
+                    }
+                } else {
+                    null
+                }
                 _uiState.update {
                     it.copy(
                         isLoading = false,
                         isLoadingMore = false,
-                        errorMessage = err.message ?: "No se pudo completar la búsqueda",
+                        errorMessage = mappedError.description,
+                        errorState = mappedError,
+                        verificationRequest = if (bypassCache) null else autoVerification,
                         hasExecutedSearch = true,
                     )
                 }
             }
         }
+    }
+
+    private fun shouldAutoOpenVerification(error: Throwable): Boolean = when (error) {
+        is ProviderUnavailableException ->
+            ProviderVerificationPolicy.shouldAutoOpenVerification(error.diagnostics.reason)
+        is ScraperException.Network ->
+            error.reason?.let(ProviderVerificationPolicy::shouldAutoOpenVerification) == true
+        else -> false
+    }
+
+    private fun mapCatalogError(providerId: AnimeProviderId, error: Throwable): CatalogErrorState {
+        val fallbackProvider = providerId.suggestedCatalogFallback()
+        val externalUrl = externalCatalogUrlFor(providerId)
+        return when (error) {
+            is ProviderUnavailableException -> {
+                val diagnostics = error.diagnostics
+                CatalogErrorState(
+                    title = diagnostics.reason.userTitle,
+                    description = diagnostics.userExplanation(),
+                    technicalHint = diagnostics.technicalSummary(),
+                    failedProviderId = providerId,
+                    suggestedProviderId = fallbackProvider,
+                    externalUrl = externalUrl,
+                    canVerifyInWebView = ProviderVerificationPolicy.canVerifyInWebView(diagnostics.reason),
+                )
+            }
+            is ScraperException.Network -> {
+                val reason = error.reason
+                if (reason != null) {
+                    val diagnostics = ProviderFailureDiagnostics(
+                        providerId = providerId,
+                        statusCode = null,
+                        reason = reason,
+                    )
+                    CatalogErrorState(
+                        title = reason.userTitle,
+                        description = diagnostics.userExplanation(),
+                        technicalHint = diagnostics.technicalSummary(),
+                        failedProviderId = providerId,
+                        suggestedProviderId = fallbackProvider,
+                        externalUrl = externalUrl,
+                        canVerifyInWebView = ProviderVerificationPolicy.canVerifyInWebView(reason),
+                    )
+                } else {
+                    CatalogErrorState(
+                        title = "No se pudo consultar el catálogo",
+                        description = error.message ?: "No se pudo completar la búsqueda",
+                        technicalHint = "${providerId.displayName} · Error de red",
+                        failedProviderId = providerId,
+                        suggestedProviderId = fallbackProvider,
+                        externalUrl = externalUrl,
+                        canVerifyInWebView = false,
+                    )
+                }
+            }
+            else -> CatalogErrorState(
+                title = "No se pudo consultar el catálogo",
+                description = error.message ?: "No se pudo completar la búsqueda",
+                technicalHint = providerId.displayName,
+                failedProviderId = providerId,
+                suggestedProviderId = fallbackProvider,
+                externalUrl = externalUrl,
+                canVerifyInWebView = false,
+            )
+        }
+    }
+
+    private fun externalCatalogUrlFor(providerId: AnimeProviderId): String? {
+        val raw = when (providerId) {
+            AnimeProviderId.ANIMEAV1 -> "${providerId.baseUrl}/catalogo"
+            AnimeProviderId.TIOANIME -> "${providerId.baseUrl}/directorio"
+            AnimeProviderId.MONOSCHINOS -> "${providerId.baseUrl}/animes"
+        }
+        return UrlSecurity.validatePublicHttpsUrl(raw)
     }
 
     companion object {

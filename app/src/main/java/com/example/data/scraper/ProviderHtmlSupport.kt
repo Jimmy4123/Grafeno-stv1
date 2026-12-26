@@ -48,21 +48,39 @@ internal object ProviderHtmlSupport {
         httpClient: AnimeAv1HttpClient,
         provider: AnimeProviderId,
         url: String,
-        referer: String? = provider.baseUrl,
+        referer: String? = "${provider.baseUrl.trimEnd('/')}/",
         bypassCache: Boolean = false,
-    ): String {
+        profile: com.example.core.network.HttpRequestProfile = com.example.core.network.HttpRequestProfile.DOCUMENT_NAVIGATION,
+    ): String = fetchPageResult(
+        httpClient = httpClient,
+        provider = provider,
+        url = url,
+        referer = referer,
+        bypassCache = bypassCache,
+        profile = profile,
+    ).body
+
+    suspend fun fetchPageResult(
+        httpClient: AnimeAv1HttpClient,
+        provider: AnimeProviderId,
+        url: String,
+        referer: String? = "${provider.baseUrl.trimEnd('/')}/",
+        bypassCache: Boolean = false,
+        profile: com.example.core.network.HttpRequestProfile = com.example.core.network.HttpRequestProfile.DOCUMENT_NAVIGATION,
+    ): com.example.core.network.HttpFetchResult {
         providerUrl(provider, url) ?: throw ScraperException.Network("URL fuera del dominio registrado de ${provider.key}.")
         val result = httpClient.fetchText(
             url = url,
             referer = referer,
             bypassCache = bypassCache,
             allowedRedirectHosts = provider.domains,
+            profile = profile,
         )
         val finalHost = runCatching { java.net.URI(result.finalUrl).host }.getOrNull()
         if (finalHost == null || !provider.acceptsHost(finalHost)) {
             throw ScraperException.Network("La redirección salió del dominio registrado de ${provider.key}.")
         }
-        return result.body
+        return result
     }
 
     fun anchors(html: String): List<Anchor> =
@@ -74,6 +92,92 @@ internal object ProviderHtmlSupport {
             ?.let { it.groupValues.drop(1).firstOrNull(String::isNotEmpty) }
             ?.let(::decodeHtml)
 
+    private val htmlEntityRegex = Regex("""&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([a-zA-Z][a-zA-Z0-9]+));""")
+    private val metaTagRegex = Regex("""<meta\b([^>]*)>""", RegexOption.IGNORE_CASE)
+
+    private val namedHtmlEntities: Map<String, String> = mapOf(
+        "amp" to "&",
+        "quot" to "\"",
+        "apos" to "'",
+        "lt" to "<",
+        "gt" to ">",
+        "nbsp" to " ",
+        "shy" to "",
+        "ensp" to " ",
+        "emsp" to " ",
+        "thinsp" to " ",
+        "zwnj" to "",
+        "zwj" to "",
+        "aacute" to "á", "Aacute" to "Á",
+        "eacute" to "é", "Eacute" to "É",
+        "iacute" to "í", "Iacute" to "Í",
+        "oacute" to "ó", "Oacute" to "Ó",
+        "uacute" to "ú", "Uacute" to "Ú",
+        "ntilde" to "ñ", "Ntilde" to "Ñ",
+        "uuml" to "ü", "Uuml" to "Ü",
+        "agrave" to "à", "Agrave" to "À",
+        "egrave" to "è", "Egrave" to "È",
+        "igrave" to "ì", "Igrave" to "Ì",
+        "ograve" to "ò", "Ograve" to "Ò",
+        "ugrave" to "ù", "Ugrave" to "Ù",
+        "acirc" to "â", "Acirc" to "Â",
+        "ecirc" to "ê", "Ecirc" to "Ê",
+        "icirc" to "î", "Icirc" to "Î",
+        "ocirc" to "ô", "Ocirc" to "Ô",
+        "ucirc" to "û", "Ucirc" to "Û",
+        "auml" to "ä", "Auml" to "Ä",
+        "euml" to "ë", "Euml" to "Ë",
+        "iuml" to "ï", "Iuml" to "Ï",
+        "ouml" to "ö", "Ouml" to "Ö",
+        "atilde" to "ã", "Atilde" to "Ã",
+        "otilde" to "õ", "Otilde" to "Õ",
+        "ccedil" to "ç", "Ccedil" to "Ç",
+        "szlig" to "ß",
+        "yuml" to "ÿ", "Yuml" to "Ÿ",
+        "yacute" to "ý", "Yacute" to "Ý",
+        "iexcl" to "¡",
+        "iquest" to "¿",
+        "ordf" to "ª",
+        "ordm" to "º",
+        "laquo" to "«",
+        "raquo" to "»",
+        "lsquo" to "‘",
+        "rsquo" to "’",
+        "sbquo" to "‚",
+        "ldquo" to "“",
+        "rdquo" to "”",
+        "bdquo" to "„",
+        "ndash" to "–",
+        "mdash" to "—",
+        "hellip" to "…",
+        "bull" to "•",
+        "middot" to "·",
+        "deg" to "°",
+        "copy" to "©",
+        "reg" to "®",
+        "trade" to "™",
+        "times" to "×",
+        "divide" to "÷",
+        "plusmn" to "±",
+        "sup2" to "²",
+        "sup3" to "³",
+        "frac12" to "½",
+        "frac14" to "¼",
+        "frac34" to "¾",
+        "euro" to "€",
+        "yen" to "¥",
+        "pound" to "£",
+        "cent" to "¢",
+        "prime" to "′",
+        "Prime" to "″",
+        "larr" to "←",
+        "uarr" to "↑",
+        "rarr" to "→",
+        "darr" to "↓",
+        "harr" to "↔",
+        "hearts" to "♥",
+    )
+
     fun text(html: String): String = decodeHtml(
         scriptStyleRegex.replace(html, " ")
             .replace(tagsRegex, " ")
@@ -81,30 +185,76 @@ internal object ProviderHtmlSupport {
             .trim(),
     )
 
-    fun decodeHtml(value: String): String = value
-        .replace("&amp;", "&", ignoreCase = true)
-        .replace("&quot;", "\"", ignoreCase = true)
-        .replace("&#39;", "'", ignoreCase = true)
-        .replace("&apos;", "'", ignoreCase = true)
-        .replace("&lt;", "<", ignoreCase = true)
-        .replace("&gt;", ">", ignoreCase = true)
-        .replace("&nbsp;", " ")
-        .replace(Regex("""&#(\d+);""")) { match ->
-            match.groupValues[1].toIntOrNull()?.let { String(Character.toChars(it)) } ?: match.value
+    /**
+     * Decodificación en una sola pasada para evitar doble decodificación (p. ej. `&amp;lt;` → `&lt;`).
+     * Soporta entidades nombradas HTML5 (acentos, ñ, puntuación), decimales `&#NNN;` y hex `&#xHHH;`.
+     */
+    fun decodeHtml(value: String): String {
+        if (!value.contains('&')) return value
+        return htmlEntityRegex.replace(value) { match ->
+            val dec = match.groupValues[1]
+            val hex = match.groupValues[2]
+            val name = match.groupValues[3]
+            when {
+                dec.isNotEmpty() -> dec.toIntOrNull()?.takeIf(::isSafeCodePoint)?.let {
+                    String(Character.toChars(it))
+                } ?: match.value
+                hex.isNotEmpty() -> hex.toIntOrNull(16)?.takeIf(::isSafeCodePoint)?.let {
+                    String(Character.toChars(it))
+                } ?: match.value
+                name.isNotEmpty() -> namedHtmlEntities[name]
+                    ?: namedHtmlEntities[name.lowercase()]
+                    ?: match.value
+                else -> match.value
+            }
         }
+    }
+
+    private fun isSafeCodePoint(codePoint: Int): Boolean =
+        codePoint in 1..0x10FFFF && Character.isValidCodePoint(codePoint) &&
+            !(codePoint in 0xD800..0xDFFF)
 
     fun firstHeading(html: String): String? =
         h1Regex.find(html)?.groupValues?.getOrNull(1)?.let(::text)?.takeIf(String::isNotBlank)
             ?: headingRegex.find(html)?.groupValues?.getOrNull(1)?.let(::text)?.takeIf(String::isNotBlank)
             ?: titleRegex.find(html)?.groupValues?.getOrNull(1)?.let(::text)?.takeIf(String::isNotBlank)
 
+    fun pickBestSrcsetUrl(srcset: String?): String? {
+        if (srcset.isNullOrBlank()) return null
+        return srcset.split(',')
+            .mapNotNull { entry ->
+                val parts = entry.trim().split(Regex("""\s+"""))
+                val url = parts.firstOrNull()?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                if (url.startsWith("data:", ignoreCase = true)) return@mapNotNull null
+                val descriptor = parts.getOrNull(1).orEmpty()
+                val score = when {
+                    descriptor.endsWith("w", ignoreCase = true) ->
+                        descriptor.dropLast(1).toFloatOrNull() ?: 0f
+                    descriptor.endsWith("x", ignoreCase = true) ->
+                        (descriptor.dropLast(1).toFloatOrNull() ?: 0f) * 1000f
+                    else -> 1f
+                }
+                url to score
+            }
+            .maxByOrNull { it.second }
+            ?.first
+    }
+
     fun firstImage(html: String, baseUrl: String, provider: AnimeProviderId): String? =
         imageRegex.findAll(html).mapNotNull { match ->
             val attrs = match.groupValues[1]
-            val raw = attribute(attrs, "data-src")
-                ?: attribute(attrs, "data-lazy-src")
-                ?: attribute(attrs, "src")
-            raw?.let { UrlSecurity.resolvePublicHttpsUrl(it, baseUrl) }
+            val candidates = listOfNotNull(
+                attribute(attrs, "data-src"),
+                attribute(attrs, "data-lazy-src"),
+                attribute(attrs, "data-original"),
+                pickBestSrcsetUrl(attribute(attrs, "data-srcset")),
+                pickBestSrcsetUrl(attribute(attrs, "srcset")),
+                attribute(attrs, "src"),
+            )
+            candidates.firstNotNullOfOrNull { raw ->
+                UrlSecurity.resolvePublicHttpsUrl(raw, baseUrl)
+                    ?.takeUnless { provider == AnimeProviderId.TIOANIME && !TioAnimeParser.isValidPosterUrl(it) }
+            }
         }.firstOrNull()
 
     fun canonicalAnimeUrl(provider: AnimeProviderId, raw: String?, baseUrl: String = provider.baseUrl): String? {
@@ -132,7 +282,7 @@ internal object ProviderHtmlSupport {
                 ?: imageAlt(anchor.innerHtml)
                 ?: text(anchor.innerHtml).takeIf(String::isNotBlank)
                 ?: return@mapNotNull null
-            val category = categoryFrom("${anchor.attributes} $anchor.innerHtml")
+            val category = categoryFrom("${anchor.attributes} ${anchor.innerHtml}")
             AnimeSummary(
                 id = extractNumericId(anchor.attributes) ?: url.hashCode().toString(),
                 slug = url.substringAfterLast('/'),
@@ -254,34 +404,23 @@ internal object ProviderHtmlSupport {
         return if (path.isBlank()) null else "${uri.scheme}://${uri.rawAuthority}$path"
     }
 
-    fun parseTioVideos(html: String, baseUrl: String): List<VideoSource> {
-        val block = Regex("""\bvideos\s*=\s*(\[[\s\S]*?]);""", RegexOption.IGNORE_CASE)
-            .find(html)?.groupValues?.getOrNull(1) ?: return emptyList()
-        val json = block.replace("""\/""", "/").replace("""\\""", "\"")
-        val array = runCatching { org.json.JSONArray(json) }.getOrNull() ?: return emptyList()
-        return (0 until array.length()).mapNotNull { index ->
-            val item = array.optJSONArray(index) ?: return@mapNotNull null
-            val rawUrl = item.optString(1).takeIf(String::isNotBlank) ?: return@mapNotNull null
-            val safeUrl = UrlSecurity.resolvePublicHttpsUrl(rawUrl, baseUrl) ?: return@mapNotNull null
-            VideoSource(
-                server = item.optString(0).ifBlank { "Unknown" },
-                url = safeUrl,
-                audioType = AudioTrackType.SUB,
-            )
-        }.distinctBy(VideoSource::url)
-    }
+    fun parseTioVideos(html: String, baseUrl: String): List<VideoSource> =
+        TioAnimeParser.parseEpisodeVideos(html, baseUrl)
 
     private fun imageAlt(html: String): String? =
         imageRegex.findAll(html).mapNotNull { attribute(it.groupValues[1], "alt") }
             .firstOrNull(String::isNotBlank)
 
-    private fun metaContent(html: String, key: String): String? {
-        val regex = Regex(
-            """<meta\b[^>]*(?:name|property)=["']${Regex.escape(key)}["'][^>]*content=["']([^"']+)["'][^>]*>""",
-            RegexOption.IGNORE_CASE,
-        )
-        return regex.find(html)?.groupValues?.getOrNull(1)?.let(::decodeHtml)
-    }
+    internal fun metaContent(html: String, key: String): String? =
+        metaTagRegex.findAll(html).firstNotNullOfOrNull { match ->
+            val attrs = match.groupValues[1]
+            val prop = attribute(attrs, "property") ?: attribute(attrs, "name")
+            if (prop != null && prop.equals(key, ignoreCase = true)) {
+                attribute(attrs, "content")?.takeIf(String::isNotBlank)
+            } else {
+                null
+            }
+        }
 
     private fun extractNumericId(raw: String): String? =
         Regex("""(?:data-id|id)\s*=\s*["']?(\d{1,12})""", RegexOption.IGNORE_CASE)

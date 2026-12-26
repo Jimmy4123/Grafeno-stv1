@@ -24,8 +24,6 @@ import com.example.data.repository.AnimeRepository
 import com.example.data.scraper.AnimeAv1RemoteDataSource
 import com.example.data.scraper.AnimeAv1ProviderAdapter
 import com.example.data.scraper.AnimeProviderRegistry
-import com.example.data.scraper.HentaiLaProviderAdapter
-import com.example.data.scraper.JkAnimeProviderAdapter
 import com.example.data.scraper.MonosChinosProviderAdapter
 import com.example.data.scraper.TioAnimeProviderAdapter
 import com.example.core.device.DevicePerformance
@@ -60,10 +58,8 @@ class AppContainer(application: Application) {
             AnimeAv1ProviderAdapter(remoteDataSource) {
                 preferencesRepository.settingsFlow.first().baseUrl
             },
-            JkAnimeProviderAdapter(httpClient),
             TioAnimeProviderAdapter(httpClient),
             MonosChinosProviderAdapter(httpClient),
-            HentaiLaProviderAdapter(httpClient),
         ),
     )
     private val database = Room.databaseBuilder(
@@ -253,9 +249,16 @@ class KoriAnimeApp : Application(), ImageLoaderFactory {
             .okHttpClient {
                 container.httpClient.okHttpClient.newBuilder()
                     .addInterceptor { chain ->
-                        val req = chain.request().newBuilder()
+                        val original = chain.request()
+                        val host = original.url.host
+                        val referer = if (com.example.domain.model.AnimeProviderId.TIOANIME.acceptsHost(host)) {
+                            "${com.example.domain.model.AnimeProviderId.TIOANIME.baseUrl}/"
+                        } else {
+                            container.httpClient.activeReferer
+                        }
+                        val req = original.newBuilder()
                             .header("User-Agent", container.httpClient.activeUserAgent)
-                            .header("Referer", container.httpClient.activeReferer)
+                            .header("Referer", referer)
                             .build()
                         chain.proceed(req)
                     }

@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -629,11 +630,24 @@ fun CatalogFallbackHeroCard(
     onPrimaryClick: () -> Unit,
     onSearchClick: () -> Unit,
     onLinkClick: () -> Unit,
+    technicalHint: String? = null,
+    primaryLabel: String? = null,
+    primaryIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    secondaryLabel: String = "Buscar",
+    secondaryIcon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Rounded.Search,
+    linkLabel: String = "Enlace HTTPS",
+    primaryTestTag: String = "fallback_retry_button",
+    secondaryTestTag: String = "fallback_secondary_button",
+    linkTestTag: String = "fallback_link_button",
 ) {
     val preset = LocalArcticTheme.current
     val design = com.example.ui.theme.LocalAppDesign.current
+    val resolvedPrimaryLabel = primaryLabel ?: if (isError) "Reintentar" else "Ver todo"
+    val resolvedPrimaryIcon = primaryIcon ?: Icons.Rounded.Refresh
     GlassCard(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("catalog_fallback_card"),
         shape = design.shapes.card,
         contentPadding = PaddingValues(design.spacing.panelPadding + 6.dp),
     ) {
@@ -659,6 +673,22 @@ fun CatalogFallbackHeroCard(
                     modifier = Modifier.size(28.dp),
                 )
             }
+            if (!technicalHint.isNullOrBlank()) {
+                androidx.compose.material3.Surface(
+                    shape = design.shapes.pill,
+                    color = KoriPalette.BadgeAmber.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, KoriPalette.BadgeAmber.copy(alpha = 0.45f)),
+                    modifier = Modifier.testTag("fallback_diagnostic_chip"),
+                ) {
+                    Text(
+                        text = technicalHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = KoriPalette.BadgeAmber,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleLarge,
@@ -679,33 +709,49 @@ fun CatalogFallbackHeroCard(
                     onClick = onPrimaryClick,
                     modifier = Modifier
                         .weight(1f)
-                        .testTag("fallback_retry_button"),
+                        .heightIn(min = 48.dp)
+                        .testTag(primaryTestTag),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Refresh,
+                        imageVector = resolvedPrimaryIcon,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(text = if (isError) "Reintentar" else "Ver todo")
+                    Text(
+                        text = resolvedPrimaryLabel,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 StyledOutlinedButton(
                     onClick = onSearchClick,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag(secondaryTestTag),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Search,
+                        imageVector = secondaryIcon,
                         contentDescription = null,
                         tint = KoriPalette.TextPrimary,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(text = "Buscar", color = KoriPalette.TextPrimary)
+                    Text(
+                        text = secondaryLabel,
+                        color = KoriPalette.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
             StyledOutlinedButton(
                 onClick = onLinkClick,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag(linkTestTag),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Link,
@@ -714,7 +760,7 @@ fun CatalogFallbackHeroCard(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
-                Text(text = "Enlace HTTPS", color = KoriPalette.TextPrimary)
+                Text(text = linkLabel, color = KoriPalette.TextPrimary)
             }
         }
     }

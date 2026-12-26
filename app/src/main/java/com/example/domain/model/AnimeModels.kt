@@ -12,14 +12,24 @@ enum class AnimeProviderId(
     val supportsCatalog: Boolean = true,
 ) {
     ANIMEAV1("animeav1", "https://animeav1.com", setOf("animeav1.com")),
-    JKANIME("jkanime", "https://jkanime.net", setOf("jkanime.net")),
-    TIOANIME("tioanime", "https://tioanime.com", setOf("tioanime.com")),
+    TIOANIME("tioanime", "https://tioanime.com", setOf("tioanime.com", "www.tioanime.com")),
     MONOSCHINOS(
         "monoschinos",
         "https://monoschinos.st",
         setOf("monoschinos.st", "www.monoschinos.st", "monoschinos2.com"),
-    ),
-    HENTAILA("hentaila", "https://hentaila.com", setOf("hentaila.com"), supportsCatalog = false);
+    );
+
+    val displayName: String
+        get() = when (this) {
+            ANIMEAV1 -> "AnimeAV1"
+            TIOANIME -> "TioAnime"
+            MONOSCHINOS -> "MonosChinos"
+        }
+
+    fun suggestedCatalogFallback(): AnimeProviderId? {
+        val priority = listOf(ANIMEAV1, TIOANIME, MONOSCHINOS)
+        return priority.firstOrNull { it != this && it.supportsCatalog }
+    }
 
     fun acceptsHost(host: String): Boolean = domains.any { host.equals(it, ignoreCase = true) }
 
@@ -35,15 +45,10 @@ enum class AnimeProviderId(
                 supportsStatus = true,
                 supportsSortOrder = true,
             )
-            JKANIME, TIOANIME, MONOSCHINOS -> CatalogFilterCapabilities(
+            TIOANIME, MONOSCHINOS -> CatalogFilterCapabilities(
                 supportsCatalogPage = true,
                 supportsSearchPage = false,
                 supportsGenre = true,
-            )
-            HENTAILA -> CatalogFilterCapabilities(
-                supportsCatalogPage = false,
-                supportsSearchPage = false,
-                supportsGenre = false,
             )
         }
 

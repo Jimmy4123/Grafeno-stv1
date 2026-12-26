@@ -1,137 +1,29 @@
 package com.example.data.scraper
 
 import android.util.Base64
+import com.example.core.concurrency.AppDispatchers
 import com.example.core.network.AnimeAv1HttpClient
 import com.example.core.network.ScraperException
 import com.example.core.network.UrlSecurity
-import com.example.domain.model.AnimeCategory
 import com.example.domain.model.AnimeDetail
 import com.example.domain.model.AnimeProviderId
-import com.example.domain.model.AnimeSummary
 import com.example.domain.model.AudioTrackType
 import com.example.domain.model.CatalogFilterQuery
 import com.example.domain.model.CatalogPage
-import com.example.domain.model.EpisodeItem
 import com.example.domain.model.EpisodeSources
-import com.example.domain.model.PaginationInfo
 import com.example.domain.model.VideoSource
-
-class JkAnimeProviderAdapter(
-    private val httpClient: AnimeAv1HttpClient,
-) : AnimeProviderAdapter {
-    override val providerId = AnimeProviderId.JKANIME
-    private val episodePath = Regex("""/[a-z0-9-]+/\d+/?$""", RegexOption.IGNORE_CASE)
-
-    override suspend fun fetchCatalog(filter: CatalogFilterQuery, bypassCache: Boolean): CatalogPage {
-        val query = filter.query.trim()
-        if (query.isNotEmpty()) {
-            val searchUrl = ProviderHtmlSupport.pageUrl(
-                providerId,
-                "/ajax/ajax_search/?q=${ProviderHtmlSupport.encoded(query)}",
-            )
-            val json = ProviderHtmlSupport.fetchPage(
-                httpClient,
-                providerId,
-                searchUrl,
-                bypassCache = bypassCache,
-            )
-            return JkAnimeHtmlParser.parseSearch(json)
-        }
-
-        val targetPage = filter.page.coerceAtLeast(1)
-        val genrePath = JkAnimeHtmlParser.genrePath(filter.genre)
-        var currentPage = 1
-        var html = ProviderHtmlSupport.fetchPage(
-            httpClient,
-            providerId,
-            ProviderHtmlSupport.pageUrl(
-                providerId,
-                if (genrePath == null) "/directorio/$targetPage" else "/directorio/$genrePath",
-            ),
-            bypassCache = bypassCache,
-        )
-        while (currentPage < targetPage) {
-            val nextUrl = JkAnimeHtmlParser.nextPageUrl(html)
-                ?: return JkAnimeHtmlParser.emptyCatalog(targetPage)
-            html = ProviderHtmlSupport.fetchPage(
-                httpClient,
-                providerId,
-                nextUrl,
-                bypassCache = bypassCache,
-            )
-            currentPage++
-        }
-        return JkAnimeHtmlParser.parseDirectory(html, targetPage)
-    }
-
-    override suspend fun fetchAnimeDetail(canonicalUrl: String, bypassCache: Boolean): AnimeDetail {
-        val safeUrl = ProviderHtmlSupport.canonicalAnimeUrl(providerId, canonicalUrl)
-            ?: throw ScraperException.Network("URL canónica inválida para JKAnime.")
-        val html = ProviderHtmlSupport.fetchPage(httpClient, providerId, safeUrl, bypassCache = bypassCache)
-        return JkAnimeHtmlParser.parseDetail(html, safeUrl, episodePath)
-    }
-
-    override suspend fun fetchEpisodeSources(
-        canonicalUrl: String,
-        bypassCache: Boolean,
-        options: ProviderEpisodeOptions,
-    ): EpisodeSources {
-        val safeUrl = ProviderHtmlSupport.canonicalEpisodeUrl(providerId, canonicalUrl)
-            ?: throw ScraperException.Network("URL canónica de episodio inválida para JKAnime.")
-        val html = ProviderHtmlSupport.fetchPage(httpClient, providerId, safeUrl, bypassCache = bypassCache)
-        val found = mutableListOf<VideoSource>()
-        val serversBlock = Regex("""\bservers\s*=\s*(\[[\s\S]*?]);""", RegexOption.IGNORE_CASE)
-            .find(html)?.groupValues?.getOrNull(1)
-        val servers = serversBlock?.let { runCatching { org.json.JSONArray(it.replace("""\/""", "/")) }.getOrNull() }
-        if (servers != null) {
-            for (index in 0 until servers.length()) {
-                val server = servers.optJSONObject(index) ?: continue
-                val remote = server.optString("remote").takeIf(String::isNotBlank) ?: continue
-                val decoded = runCatching {
-                    Base64.decode(remote, Base64.DEFAULT).toString(Charsets.UTF_8)
-                }.getOrNull() ?: continue
-                val safe = UrlSecurity.resolvePublicHttpsUrl(decoded, providerId.baseUrl) ?: continue
-                val lang = listOf("lang", "language", "type").firstNotNullOfOrNull { key ->
-                    server.optString(key).takeIf(String::isNotBlank)
-                }.orEmpty()
-                val audio = if (lang.contains("dub", true) || lang.contains("latino", true)) {
-                    AudioTrackType.DUB
-                } else {
-                    AudioTrackType.SUB
-                }
-                found += VideoSource(
-                    server = server.optString("server").ifBlank { server.optString("name").ifBlank { "JKAnime" } },
-                    url = safe,
-                    audioType = audio,
-                )
-            }
-        }
-        ProviderHtmlSupport.anchors(html).forEach { anchor ->
-            val iframeUrl = ProviderHtmlSupport.attribute(anchor.attributes, "src") ?: return@forEach
-            val safe = UrlSecurity.resolvePublicHttpsUrl(iframeUrl, providerId.baseUrl) ?: return@forEach
-            if (anchor.attributes.contains("iframe", true)) {
-                found += VideoSource("Embed", safe, AudioTrackType.SUB)
-            }
-        }
-        Regex("""<iframe\b[^>]*(?:src|data-src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-            .findAll(html).forEach { match ->
-                UrlSecurity.resolvePublicHttpsUrl(match.groupValues[1], providerId.baseUrl)?.let { safe ->
-                    found += VideoSource("Embed", safe, AudioTrackType.SUB)
-                }
-            }
-        return sources(found).filtered(options)
-    }
-}
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 
 class TioAnimeProviderAdapter(
     private val httpClient: AnimeAv1HttpClient,
 ) : AnimeProviderAdapter {
     override val providerId = AnimeProviderId.TIOANIME
-    private val animePath = Regex("""/anime/[a-z0-9-]+/?$""", RegexOption.IGNORE_CASE)
-    private val episodePath = Regex("""/ver/[a-z0-9-]+-\d+/?$""", RegexOption.IGNORE_CASE)
 
     override suspend fun fetchCatalog(filter: CatalogFilterQuery, bypassCache: Boolean): CatalogPage {
-        val path = if (filter.query.isNotBlank()) {
+        val isSearch = filter.query.isNotBlank()
+        val op = if (isSearch) "search" else "catalog"
+        val path = if (isSearch) {
             "/directorio?q=${ProviderHtmlSupport.encoded(filter.query.trim())}"
         } else {
             buildString {
@@ -139,26 +31,89 @@ class TioAnimeProviderAdapter(
                 filter.genre.querySlug?.let { append("&genero%5B%5D=${ProviderHtmlSupport.encoded(it)}") }
             }
         }
-        val html = ProviderHtmlSupport.fetchPage(
-            httpClient,
-            providerId,
-            ProviderHtmlSupport.pageUrl(providerId, path),
-            bypassCache = bypassCache,
-        )
-        val page = ProviderHtmlSupport.listPage(providerId, html, filter.page, animePath)
-        return if (filter.query.isNotBlank()) ProviderHtmlSupport.singlePage(page) else page
+        val targetUrl = ProviderHtmlSupport.pageUrl(providerId, path)
+        return try {
+            val result = ProviderHtmlSupport.fetchPageResult(
+                httpClient = httpClient,
+                provider = providerId,
+                url = targetUrl,
+                bypassCache = bypassCache,
+            )
+            val parsed = withContext(AppDispatchers.compute) {
+                val page = TioAnimeParser.parseCatalog(result.body, providerId, filter.page)
+                if (isSearch) ProviderHtmlSupport.singlePage(page) else page
+            }
+            TioAnimeLogger.i(
+                op,
+                mapOf(
+                    "url" to targetUrl,
+                    "finalUrl" to result.finalUrl,
+                    "redirected" to (result.finalUrl != targetUrl),
+                    "status" to result.statusCode,
+                    "latencyMs" to result.latencyMs,
+                    "items" to parsed.items.size,
+                    "totalPages" to parsed.pagination.totalPages,
+                    "validation" to if (parsed.items.isNotEmpty()) "ok" else "empty",
+                ),
+            )
+            parsed
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            TioAnimeLogger.w(
+                op,
+                mapOf(
+                    "url" to targetUrl,
+                    "validation" to "failed",
+                    "reason" to (t.message ?: t::class.java.simpleName),
+                ),
+            )
+            throw t
+        }
     }
 
     override suspend fun fetchAnimeDetail(canonicalUrl: String, bypassCache: Boolean): AnimeDetail {
         val safeUrl = ProviderHtmlSupport.canonicalAnimeUrl(providerId, canonicalUrl)
             ?: throw ScraperException.Network("URL canónica inválida para TioAnime.")
-        val html = ProviderHtmlSupport.fetchPage(httpClient, providerId, safeUrl, bypassCache = bypassCache)
-        return ProviderHtmlSupport.detailFromEpisodeAnchors(
-            providerId,
-            html,
-            safeUrl,
-            episodePath,
-        ) { slug, number -> "${providerId.baseUrl}/ver/$slug-$number" }
+        return try {
+            val result = ProviderHtmlSupport.fetchPageResult(
+                httpClient = httpClient,
+                provider = providerId,
+                url = safeUrl,
+                bypassCache = bypassCache,
+            )
+            val detail = withContext(AppDispatchers.compute) {
+                TioAnimeParser.parseDetail(result.body, safeUrl, providerId)
+            }
+            TioAnimeLogger.i(
+                "detail",
+                mapOf(
+                    "url" to safeUrl,
+                    "finalUrl" to result.finalUrl,
+                    "redirected" to (result.finalUrl != safeUrl),
+                    "status" to result.statusCode,
+                    "latencyMs" to result.latencyMs,
+                    "category" to detail.categoryName,
+                    "posterUrl" to detail.posterUrl,
+                    "episodes" to detail.episodes.size,
+                    "genres" to detail.genres.size,
+                    "validation" to if (detail.posterUrl.isNotBlank()) "poster_ok" else "poster_missing",
+                ),
+            )
+            detail
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            TioAnimeLogger.w(
+                "detail",
+                mapOf(
+                    "url" to safeUrl,
+                    "validation" to "failed",
+                    "reason" to (t.message ?: t::class.java.simpleName),
+                ),
+            )
+            throw t
+        }
     }
 
     override suspend fun fetchEpisodeSources(
@@ -168,8 +123,45 @@ class TioAnimeProviderAdapter(
     ): EpisodeSources {
         val safeUrl = ProviderHtmlSupport.canonicalEpisodeUrl(providerId, canonicalUrl)
             ?: throw ScraperException.Network("URL canónica de episodio inválida para TioAnime.")
-        val html = ProviderHtmlSupport.fetchPage(httpClient, providerId, safeUrl, bypassCache = bypassCache)
-        return sources(ProviderHtmlSupport.parseTioVideos(html, providerId.baseUrl)).filtered(options)
+        return try {
+            val result = ProviderHtmlSupport.fetchPageResult(
+                httpClient = httpClient,
+                provider = providerId,
+                url = safeUrl,
+                bypassCache = bypassCache,
+            )
+            val extracted = withContext(AppDispatchers.compute) {
+                TioAnimeParser.parseEpisodeVideos(result.body, providerId.baseUrl)
+            }
+            val filteredSources = sources(extracted).filtered(options)
+            val serverCount = filteredSources.subEmbeds.size + filteredSources.dubEmbeds.size
+            TioAnimeLogger.i(
+                "episode_sources",
+                mapOf(
+                    "url" to safeUrl,
+                    "finalUrl" to result.finalUrl,
+                    "redirected" to (result.finalUrl != safeUrl),
+                    "status" to result.statusCode,
+                    "latencyMs" to result.latencyMs,
+                    "serversRaw" to extracted.size,
+                    "servers" to serverCount,
+                    "validation" to if (serverCount > 0) "ok" else "no_servers",
+                ),
+            )
+            filteredSources
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            TioAnimeLogger.w(
+                "episode_sources",
+                mapOf(
+                    "url" to safeUrl,
+                    "validation" to "failed",
+                    "reason" to (t.message ?: t::class.java.simpleName),
+                ),
+            )
+            throw t
+        }
     }
 }
 

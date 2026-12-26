@@ -2,6 +2,7 @@ package com.example.core.network
 
 import android.content.Context
 import com.example.core.concurrency.AppDispatchers
+import com.example.domain.model.ProviderBlockReason
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -27,10 +28,27 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+enum class HttpRequestProfile {
+    DOCUMENT_NAVIGATION,
+    AJAX_JSON,
+}
+
 sealed class ScraperException(message: String, cause: Throwable? = null) : IOException(message, cause) {
-    class Blocked(val statusCode: Int, message: String) : ScraperException(message)
+    class Blocked(
+        val statusCode: Int,
+        message: String,
+        val reason: ProviderBlockReason = ProviderBlockReason.WAF_OR_FORBIDDEN,
+        val serverLabel: String? = null,
+        val retryAfterSeconds: Int? = null,
+    ) : ScraperException(message)
+
     class NotFound(message: String) : ScraperException(message)
-    class Network(message: String, cause: Throwable? = null) : ScraperException(message)
+
+    class Network(
+        message: String,
+        cause: Throwable? = null,
+        val reason: ProviderBlockReason? = null,
+    ) : ScraperException(message, cause)
 }
 
 data class HttpFetchResult(
@@ -281,151 +299,23 @@ class AnimeAv1HttpClient(context: Context) {
         bypassCache: Boolean = false,
         userAgent: String? = null,
         allowedRedirectHosts: Set<String>? = null,
+        profile: HttpRequestProfile = HttpRequestProfile.DOCUMENT_NAVIGATION,
     ): HttpFetchResult = withContext(AppDispatchers.io) {
-        val safeUrl = UrlSecurity.validatePublicHttpsUrl(url)
-            ?: throw ScraperException.Network("URL rechazada por política HTTPS público.")
-        val safeReferer = referer?.let { UrlSecurity.validatePublicHttpsUrl(it) }
-        val resolvedUserAgent = userAgent?.takeIf { it.isNotBlank() } ?: activeUserAgent
-        val normalizedAllowedHosts = allowedRedirectHosts
-            ?.mapTo(mutableSetOf()) { it.trim().lowercase() }
-        if (normalizedAllowedHosts != null) {
-            val initialHost = URI(safeUrl).host?.lowercase()
-                ?: throw ScraperException.Network("URL inicial sin host válido.")
-            if (initialHost !in normalizedAllowedHosts) {
-                throw ScraperException.Network("Host inicial fuera de los dominios permitidos.")
-            }
-        }
-        var lastError: Throwable? = null
-        repeat(2) { attempt ->
-            val started = System.currentTimeMillis()
-            try {
-                val requestForUrl: (String) -> Request = { requestUrl ->
-                    Request.Builder()
-                        .url(requestUrl)
-                        .header("User-Agent", resolvedUserAgent)
-                        .header(
-                            "Accept",
-                            "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-                        )
-                        .header("Accept-Language", "es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7")
-                        .header("Upgrade-Insecure-Requests", "1")
-                        .header("Sec-Fetch-Dest", "document")
-                        .header("Sec-Fetch-Mode", "navigate")
-                        .header("Sec-Fetch-Site", if (safeReferer != null) "same-origin" else "none")
-                        .apply {
-                            safeReferer?.let { header("Referer", it) }
-                            if (bypassCache) header("Cache-Control", "no-cache")
-                        }
-                        .build()
-                }
-                val fetchOutcome = if (normalizedAllowedHosts != null) {
-                    fetchWithRestrictedRedirects(
-                        initialUrl = safeUrl,
-                        allowedHosts = normalizedAllowedHosts,
-                        validateUrl = { UrlSecurity.validatePublicHttpsUrl(it) },
-                    ) { nextUrl ->
-                        restrictedRedirectClient.newCall(requestForUrl(nextUrl)).awaitResponse().use { response ->
-                            if (response.code in REDIRECT_CODES) {
-                                RestrictedFetchResponse(
-                                    statusCode = response.code,
-                                    location = response.header("Location"),
-                                )
-                            } else {
-                                RestrictedFetchResponse(
-                                    statusCode = response.code,
-                                    result = response.toFetchResult(url, started),
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    okHttpClient.newCall(requestForUrl(safeUrl)).awaitTextBounded(
-                        url = url,
-                        startedAtMs = started,
-                    )
-                }
-                return@withContext fetchOutcome
-            } catch (e: ScraperException) {
-                throw e
-            } catch (e: IOException) {
-                val networkError = ScraperException.Network(
-                    "Error de red: ${e.message ?: "sin conexión"}",
-                    e,
-                )
-                lastError = networkError
-                if (attempt == 0) {
-                    delay(350L)
-                } else {
-                    throw networkError
-                }
-            }
-        }
-        throw lastError ?: ScraperException.Network("No se pudo completar la petición.")
-    }
-
-    private suspend fun Call.awaitTextBounded(
-        url: String,
-        startedAtMs: Long,
-    ): HttpFetchResult = suspendCancellableCoroutine { cont ->
-        cont.invokeOnCancellation { cancel() }
-        enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (cont.isActive) cont.resumeWithException(e)
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                response.use { resp ->
-                    try {
-                        val result = resp.toFetchResult(url, startedAtMs)
-                        if (cont.isActive) {
-                            cont.resume(result)
-                        }
-                    } catch (t: Throwable) {
-                        if (cont.isActive) cont.resumeWithException(t)
-                    }
-                }
-            }
-        })
-    }
-
-    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
-        cont.invokeOnCancellation { cancel() }
-        enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (cont.isActive) cont.resumeWithException(e)
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                if (cont.isActive) cont.resume(response) else response.close()
-            }
-        })
-    }
-
-    private fun Response.toFetchResult(url: String, startedAtMs: Long): HttpFetchResult {
-        val code = code
-        val body = readBodyBounded(body)
-        when {
-            code == 404 || code == 410 -> throw ScraperException.NotFound(
-                "Recurso no encontrado en $url (HTTP $code).",
-            )
-            code == 403 || code == 429 || looksLikeBotChallenge(code, body) -> {
-                throw ScraperException.Blocked(
-                    statusCode = code,
-                    message = "Acceso bloqueado por protección anti-bot/Cloudflare (HTTP $code).",
-                )
-            }
-            code == 408 || code >= 500 -> throw IOException("El servidor respondió HTTP $code.")
-            !isSuccessful -> throw ScraperException.Network("Error HTTP $code al consultar $url")
-        }
-        return HttpFetchResult(
+        executeFetchText(
             url = url,
-            finalUrl = request.url.toString(),
-            statusCode = code,
-            contentType = header("Content-Type").orEmpty(),
-            body = body,
-            latencyMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(1L),
+            referer = referer,
+            bypassCache = bypassCache,
+            userAgent = userAgent?.takeIf { it.isNotBlank() } ?: activeUserAgent,
+            allowedRedirectHosts = allowedRedirectHosts,
+            profile = profile,
+            validateUrl = { UrlSecurity.validatePublicHttpsUrl(it) },
+            standardClient = okHttpClient,
+            restrictedClient = restrictedRedirectClient,
         )
     }
+
+    private fun Response.toFetchResult(url: String, startedAtMs: Long): HttpFetchResult =
+        responseToFetchResult(this, url, startedAtMs)
 
     suspend fun probeUrl(
         url: String,
@@ -493,13 +383,8 @@ class AnimeAv1HttpClient(context: Context) {
         }
     }
 
-    private fun looksLikeBotChallenge(statusCode: Int, body: String): Boolean {
-        if (statusCode == 503 && body.contains("cf-browser-verification", ignoreCase = true)) {
-            return true
-        }
-        return body.contains("Just a moment...", ignoreCase = true) &&
-            (body.contains("cloudflare", ignoreCase = true) || body.contains("_cf_chl_opt", ignoreCase = true))
-    }
+    private fun looksLikeBotChallenge(statusCode: Int, body: String): Boolean =
+        isBotChallengeResponse(statusCode = statusCode, body = body, cfMitigated = null)
 
     fun measureTotalCacheBytes(appCacheDir: File): Long {
         fun folderSize(dir: File): Long {
@@ -509,30 +394,8 @@ class AnimeAv1HttpClient(context: Context) {
         return folderSize(appCacheDir)
     }
 
-    private fun readBodyBounded(body: okhttp3.ResponseBody?, maxBytes: Long = 6L * 1024L * 1024L): String {
-        if (body == null) return ""
-        val declared = body.contentLength()
-        if (declared > maxBytes) {
-            throw ScraperException.Network("Respuesta demasiado grande ($declared bytes).")
-        }
-        val source = body.source()
-        val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
-        val out = okio.Buffer()
-        var total = 0L
-        val chunk = ByteArray(16 * 1024)
-        source.inputStream().use { input ->
-            while (true) {
-                val read = input.read(chunk)
-                if (read <= 0) break
-                total += read
-                if (total > maxBytes) {
-                    throw ScraperException.Network("Respuesta excede el límite seguro de $maxBytes bytes.")
-                }
-                out.write(chunk, 0, read)
-            }
-        }
-        return out.readString(charset)
-    }
+    private fun readBodyBounded(body: okhttp3.ResponseBody?, maxBytes: Long = 6L * 1024L * 1024L): String =
+        readResponseBodyBounded(body, maxBytes)
 
     private companion object {
         val REDIRECT_CODES = setOf(300, 301, 302, 303, 307, 308)
@@ -594,3 +457,295 @@ internal suspend fun fetchWithRestrictedRedirects(
     }
     throw ScraperException.Network("No se pudo completar la cadena de redirecciones.")
 }
+
+private val REDIRECT_STATUS_CODES = setOf(300, 301, 302, 303, 307, 308)
+
+private val KNOWN_SERVER_LABELS = listOf(
+    "cloudflare" to "Cloudflare",
+    "litespeed" to "LiteSpeed",
+    "nginx" to "nginx",
+    "apache" to "Apache",
+    "caddy" to "Caddy",
+    "ddos-guard" to "DDoS-Guard",
+    "akamai" to "Akamai",
+    "fastly" to "Fastly",
+)
+
+internal fun sanitizeServerLabel(rawServer: String?): String? {
+    val normalized = rawServer?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+    return KNOWN_SERVER_LABELS.firstOrNull { (token, _) -> normalized.contains(token) }?.second
+}
+
+internal fun parseRetryAfterSeconds(rawRetryAfter: String?): Int? {
+    val trimmed = rawRetryAfter?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val seconds = trimmed.toIntOrNull() ?: return null
+    return seconds.coerceIn(1, 60)
+}
+
+internal fun normalizeRefererHeader(rawReferer: String?): String? {
+    val candidate = rawReferer?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val uri = runCatching { URI(candidate) }.getOrNull() ?: return candidate
+    return if (uri.rawPath.isNullOrEmpty() && uri.rawQuery == null && uri.rawFragment == null) {
+        "$candidate/"
+    } else {
+        candidate
+    }
+}
+
+internal fun isBotChallengeResponse(
+    statusCode: Int,
+    body: String,
+    cfMitigated: String?,
+): Boolean {
+    if (cfMitigated?.contains("challenge", ignoreCase = true) == true) return true
+    if (statusCode == 503 && body.contains("cf-browser-verification", ignoreCase = true)) return true
+    if (body.contains("_cf_chl_opt", ignoreCase = true) ||
+        body.contains("challenge-platform", ignoreCase = true)
+    ) {
+        return true
+    }
+    return (body.contains("Just a moment...", ignoreCase = true) &&
+        body.contains("cloudflare", ignoreCase = true)) ||
+        body.contains("Attention Required! | Cloudflare", ignoreCase = true) ||
+        body.contains("enable javascript and cookies to continue", ignoreCase = true)
+}
+
+internal fun buildProfiledRequest(
+    requestUrl: String,
+    userAgent: String,
+    referer: String?,
+    bypassCache: Boolean,
+    profile: HttpRequestProfile,
+): Request {
+    val normalizedReferer = normalizeRefererHeader(referer)
+    val fetchSite = if (normalizedReferer == null) {
+        "none"
+    } else {
+        val targetHost = runCatching { URI(requestUrl).host }.getOrNull()
+        val refererHost = runCatching { URI(normalizedReferer).host }.getOrNull()
+        if (targetHost != null && refererHost != null && targetHost.equals(refererHost, ignoreCase = true)) {
+            "same-origin"
+        } else {
+            "cross-site"
+        }
+    }
+
+    return Request.Builder()
+        .url(requestUrl)
+        .header("User-Agent", userAgent)
+        .header("Accept-Language", "es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7")
+        .apply {
+            when (profile) {
+                HttpRequestProfile.DOCUMENT_NAVIGATION -> {
+                    header(
+                        "Accept",
+                        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+                    )
+                    header("Upgrade-Insecure-Requests", "1")
+                    header("Sec-Fetch-Dest", "document")
+                    header("Sec-Fetch-Mode", "navigate")
+                    header("Sec-Fetch-Site", fetchSite)
+                    header("Sec-Fetch-User", "?1")
+                }
+                HttpRequestProfile.AJAX_JSON -> {
+                    header("Accept", "application/json, text/javascript, */*; q=0.01")
+                    header("X-Requested-With", "XMLHttpRequest")
+                    header("Sec-Fetch-Dest", "empty")
+                    header("Sec-Fetch-Mode", "cors")
+                    header("Sec-Fetch-Site", fetchSite)
+                }
+            }
+            normalizedReferer?.let { header("Referer", it) }
+            if (bypassCache) header("Cache-Control", "no-cache")
+        }
+        .build()
+}
+
+internal fun readResponseBodyBounded(
+    body: okhttp3.ResponseBody?,
+    maxBytes: Long = 6L * 1024L * 1024L,
+): String {
+    if (body == null) return ""
+    val declared = body.contentLength()
+    if (declared > maxBytes) {
+        throw ScraperException.Network("Respuesta demasiado grande ($declared bytes).")
+    }
+    val source = body.source()
+    val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+    val out = okio.Buffer()
+    var total = 0L
+    val chunk = ByteArray(16 * 1024)
+    source.inputStream().use { input ->
+        while (true) {
+            val read = input.read(chunk)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) {
+                throw ScraperException.Network("Respuesta excede el límite seguro de $maxBytes bytes.")
+            }
+            out.write(chunk, 0, read)
+        }
+    }
+    return out.readString(charset)
+}
+
+internal fun responseToFetchResult(
+    response: Response,
+    url: String,
+    startedAtMs: Long,
+): HttpFetchResult {
+    val code = response.code
+    val contentType = response.header("Content-Type").orEmpty()
+    val serverLabel = sanitizeServerLabel(response.header("Server"))
+    val hasCfRay = !response.header("CF-Ray").isNullOrBlank()
+    val cfMitigated = response.header("cf-mitigated")
+    val retryAfterSeconds = parseRetryAfterSeconds(response.header("Retry-After"))
+    val body = readResponseBodyBounded(response.body)
+    val isChallenge = isBotChallengeResponse(code, body, cfMitigated)
+
+    when {
+        code == 404 || code == 410 -> throw ScraperException.NotFound(
+            "Recurso no encontrado en $url (HTTP $code).",
+        )
+        code == 429 -> throw ScraperException.Blocked(
+            statusCode = code,
+            message = "Límite de peticiones alcanzado (HTTP 429).",
+            reason = ProviderBlockReason.RATE_LIMITED,
+            serverLabel = serverLabel,
+            retryAfterSeconds = retryAfterSeconds,
+        )
+        code == 403 || isChallenge -> {
+            val reason = if (isChallenge || (hasCfRay && serverLabel == "Cloudflare")) {
+                ProviderBlockReason.CLOUDFLARE_CHALLENGE
+            } else {
+                ProviderBlockReason.WAF_OR_FORBIDDEN
+            }
+            val msg = if (reason == ProviderBlockReason.CLOUDFLARE_CHALLENGE) {
+                "Acceso bloqueado por protección anti-bot/Cloudflare (HTTP $code)."
+            } else {
+                "Acceso rechazado por el proveedor (HTTP $code)."
+            }
+            throw ScraperException.Blocked(
+                statusCode = code,
+                message = msg,
+                reason = reason,
+                serverLabel = serverLabel ?: if (hasCfRay) "Cloudflare" else null,
+                retryAfterSeconds = retryAfterSeconds,
+            )
+        }
+        code == 408 || code >= 500 -> throw IOException("El servidor respondió HTTP $code.")
+        !response.isSuccessful -> throw ScraperException.Network("Error HTTP $code al consultar $url")
+    }
+    return HttpFetchResult(
+        url = url,
+        finalUrl = response.request.url.toString(),
+        statusCode = code,
+        contentType = contentType,
+        body = body,
+        latencyMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(1L),
+    )
+}
+
+internal suspend fun executeFetchText(
+    url: String,
+    referer: String? = null,
+    bypassCache: Boolean = false,
+    userAgent: String,
+    allowedRedirectHosts: Set<String>? = null,
+    profile: HttpRequestProfile = HttpRequestProfile.DOCUMENT_NAVIGATION,
+    validateUrl: (String) -> String?,
+    standardClient: OkHttpClient,
+    restrictedClient: OkHttpClient,
+    delayMs: suspend (Long) -> Unit = { delay(it) },
+): HttpFetchResult {
+    val safeUrl = validateUrl(url)
+        ?: throw ScraperException.Network("URL rechazada por política HTTPS público.")
+    val safeReferer = referer?.let(validateUrl)
+    val normalizedAllowedHosts = allowedRedirectHosts
+        ?.mapTo(mutableSetOf()) { it.trim().lowercase() }
+    if (normalizedAllowedHosts != null) {
+        val initialHost = URI(safeUrl).host?.lowercase()
+            ?: throw ScraperException.Network("URL inicial sin host válido.")
+        if (initialHost !in normalizedAllowedHosts) {
+            throw ScraperException.Network("Host inicial fuera de los dominios permitidos.")
+        }
+    }
+
+    var lastError: Throwable? = null
+    repeat(2) { attempt ->
+        val started = System.currentTimeMillis()
+        try {
+            val requestForUrl: (String) -> Request = { requestUrl ->
+                buildProfiledRequest(
+                    requestUrl = requestUrl,
+                    userAgent = userAgent,
+                    referer = safeReferer,
+                    bypassCache = bypassCache,
+                    profile = profile,
+                )
+            }
+            return if (normalizedAllowedHosts != null) {
+                fetchWithRestrictedRedirects(
+                    initialUrl = safeUrl,
+                    allowedHosts = normalizedAllowedHosts,
+                    validateUrl = validateUrl,
+                ) { nextUrl ->
+                    restrictedClient.newCall(requestForUrl(nextUrl)).awaitResponseCancellable().use { response ->
+                        if (response.code in REDIRECT_STATUS_CODES) {
+                            RestrictedFetchResponse(
+                                statusCode = response.code,
+                                location = response.header("Location"),
+                            )
+                        } else {
+                            RestrictedFetchResponse(
+                                statusCode = response.code,
+                                result = responseToFetchResult(response, url, started),
+                            )
+                        }
+                    }
+                }
+            } else {
+                standardClient.newCall(requestForUrl(safeUrl)).awaitResponseCancellable().use { response ->
+                    responseToFetchResult(response, url, started)
+                }
+            }
+        } catch (e: ScraperException.Blocked) {
+            // Never retry HTTP 403 / anti-bot challenges; retry 429 once only with short Retry-After <= 2s
+            val shortWaitSec = e.retryAfterSeconds
+            if (e.reason == ProviderBlockReason.RATE_LIMITED && attempt == 0 && shortWaitSec != null && shortWaitSec <= 2) {
+                lastError = e
+                delayMs((shortWaitSec * 1000L).coerceIn(350L, 2_000L))
+            } else {
+                throw e
+            }
+        } catch (e: ScraperException) {
+            throw e
+        } catch (e: IOException) {
+            val networkError = ScraperException.Network(
+                "Error de red: ${e.message ?: "sin conexión"}",
+                e,
+            )
+            lastError = networkError
+            if (attempt == 0) {
+                delayMs(350L)
+            } else {
+                throw networkError
+            }
+        }
+    }
+    throw lastError ?: ScraperException.Network("No se pudo completar la petición.")
+}
+
+private suspend fun Call.awaitResponseCancellable(): Response = suspendCancellableCoroutine { cont ->
+    cont.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            if (cont.isActive) cont.resumeWithException(e)
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+            if (cont.isActive) cont.resume(response) else response.close()
+        }
+    })
+}
+
