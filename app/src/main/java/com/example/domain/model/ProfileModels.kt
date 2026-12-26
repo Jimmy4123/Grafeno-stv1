@@ -739,6 +739,27 @@ data class PointClaimsState(
     }
 }
 
+/**
+ * Tracks a locally awarded point claim that has not yet been confirmed in Firestore.
+ * Storing one entry per unique claim key lets offline merges add disjoint points from
+ * two devices without double-counting duplicate keys.
+ */
+data class PendingPointClaimDelta(
+    val kind: String,
+    val claimKey: String,
+    val points: Int,
+    val dateKey: String,
+    val createdAtMs: Long = 0L,
+) {
+    val compositeId: String get() = "$kind::$claimKey"
+
+    companion object {
+        const val KIND_EPISODE = "EPISODE"
+        const val KIND_COMPLETED = "COMPLETED"
+        const val KIND_SAVED = "SAVED"
+    }
+}
+
 data class PurchaseReceiptRecord(
     val receiptId: String = "",
     val userId: String = "",
@@ -837,10 +858,15 @@ data class PointsEconomySummary(
 }
 
 object AdminAccessPolicy {
-    const val DEVELOPER_ADMIN_EMAIL = "saoblood77@gmail.com"
+    const val SUPER_ADMIN_CLAIM_KEY = "superAdmin"
 
-    fun isDeveloperAdmin(email: String?, isEmailVerified: Boolean): Boolean =
-        isEmailVerified && email?.trim()?.equals(DEVELOPER_ADMIN_EMAIL, ignoreCase = true) == true
+    fun hasSuperAdminClaim(claims: Map<String, Any?>?): Boolean =
+        (claims?.get(SUPER_ADMIN_CLAIM_KEY) as? Boolean) == true
+
+    fun resolveActorLabel(email: String?, uid: String?): String =
+        email?.trim()?.takeIf { it.isNotEmpty() }
+            ?: uid?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ""
 }
 
 data class AvatarArtworkPreset(

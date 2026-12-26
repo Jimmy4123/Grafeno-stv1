@@ -71,6 +71,7 @@ class AppContainer(application: Application) {
             KoriDatabase.MIGRATION_1_2,
             KoriDatabase.MIGRATION_2_3,
             KoriDatabase.MIGRATION_3_4,
+            KoriDatabase.MIGRATION_4_5,
         )
         .build()
     private val prewarmEngine = ServerPrewarmEngine(remoteDataSource, database.koriDao(), providerRegistry)
@@ -251,16 +252,18 @@ class KoriAnimeApp : Application(), ImageLoaderFactory {
                     .addInterceptor { chain ->
                         val original = chain.request()
                         val host = original.url.host
-                        val referer = if (com.example.domain.model.AnimeProviderId.TIOANIME.acceptsHost(host)) {
-                            "${com.example.domain.model.AnimeProviderId.TIOANIME.baseUrl}/"
-                        } else {
-                            container.httpClient.activeReferer
-                        }
-                        val req = original.newBuilder()
+                        val referer = resolveImageReferer(
+                            imageHost = host,
+                            animeAv1Referer = container.httpClient.activeReferer,
+                        )
+                        val builder = original.newBuilder()
                             .header("User-Agent", container.httpClient.activeUserAgent)
-                            .header("Referer", referer)
-                            .build()
-                        chain.proceed(req)
+                        if (referer != null) {
+                            builder.header("Referer", referer)
+                        } else {
+                            builder.removeHeader("Referer")
+                        }
+                        chain.proceed(builder.build())
                     }
                     .build()
             }
@@ -291,3 +294,31 @@ class KoriAnimeApp : Application(), ImageLoaderFactory {
             .also { imageLoaderRef = it }
     }
 }
+
+/**
+ * Resolves the Referer header to attach to an image request.
+ * Only known anime provider hosts (plus the user-configured AnimeAV1 mirror host)
+ * receive their matching provider Referer; all external/CDN hosts receive null so
+ * no unrelated provider Referer is leaked or triggers HTTP 403 rejections.
+ */
+internal fun resolveImageReferer(
+    imageHost: String?,
+    animeAv1Referer: String,
+): String? {
+    val cleanHost = imageHost?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+    val normalizedAnimeAv1 = com.example.core.network.normalizeRefererHeader(animeAv1Referer)
+        ?: "${com.example.domain.model.AnimeProviderId.ANIMEAV1.baseUrl}/"
+    val configuredAnimeAv1Host = runCatching { java.net.URI(normalizedAnimeAv1).host?.lowercase() }.getOrNull()
+
+    if (com.example.domain.model.AnimeProviderId.ANIMEAV1.acceptsHost(cleanHost) ||
+        (configuredAnimeAv1Host != null && cleanHost == configuredAnimeAv1Host)
+    ) {
+        return normalizedAnimeAv1
+    }
+
+    val matchingProvider = com.example.domain.model.AnimeProviderId.entries.firstOrNull { provider ->
+        provider != com.example.domain.model.AnimeProviderId.ANIMEAV1 && provider.acceptsHost(cleanHost)
+    }
+    return matchingProvider?.let { "${it.baseUrl.trimEnd('/')}/" }
+}
+

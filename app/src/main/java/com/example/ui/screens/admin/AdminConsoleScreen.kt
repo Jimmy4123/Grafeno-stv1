@@ -320,6 +320,7 @@ fun AdminConsoleScreen(
                             AdminConsoleTab.EVENTS -> {
                                 adminEventsTabItems(
                                     events = allEvents,
+                                    catalogItems = catalogItems,
                                     activeNotificationsCount = activeNotificationsCount,
                                     busy = busy,
                                     editingEvent = editingEvent,
@@ -332,8 +333,11 @@ fun AdminConsoleScreen(
                                             active = false,
                                         )
                                     },
-                                    onSaveEvent = { evt ->
-                                        viewModel.saveGlobalEvent(evt) { editingEvent = null }
+                                    onSaveEvent = { evt, onSaved ->
+                                        viewModel.saveGlobalEvent(evt) {
+                                            editingEvent = null
+                                            onSaved()
+                                        }
                                     },
                                     onToggleActive = viewModel::toggleEventActive,
                                     onTogglePinned = viewModel::toggleEventPinned,

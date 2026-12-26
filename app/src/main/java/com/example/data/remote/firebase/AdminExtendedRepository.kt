@@ -2,7 +2,6 @@ package com.example.data.remote.firebase
 
 import android.util.Log
 import com.example.domain.model.AccountPointsBreakdown
-import com.example.domain.model.AdminAccessPolicy
 import com.example.domain.model.AdminRoleTemplate
 import com.example.domain.model.AdminSecurityAlert
 import com.example.domain.model.AlertSeverity
@@ -65,7 +64,7 @@ class AdminExtendedRepository(
             if (!access.isSuperAdmin) {
                 return Result.failure(SecurityException("Solo el Super Admin puede gestionar plantillas de rol."))
             }
-            val actor = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
+            val actor = requireActorLabel(access, auth)
             val exists = docRef.get().await().exists()
             val doc = AdminRoleTemplateDoc.fromDomain(template, docId, actor)
             if (exists) {

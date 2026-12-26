@@ -34,7 +34,7 @@ data class GlobalEventAnnouncement(
     val githubUrl: String = "",
     val secondaryCtaLabel: String = "MediaFire",
     val secondaryCtaUrl: String = "",
-    val createdBy: String = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
+    val createdBy: String = "",
     val updatedAtMs: Long = 0L,
 ) {
     val hasUpdateButtons: Boolean
@@ -183,7 +183,7 @@ data class UserAdminGrant(
     val penaltyPoints: Int = 0,
     val giftedItemIds: Set<String> = emptySet(),
     val lastGiftNote: String = "",
-    val updatedBy: String = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
+    val updatedBy: String = "",
     val updatedAtMs: Long = 0L,
 ) {
     val hasGiftReward: Boolean
@@ -231,7 +231,7 @@ data class UserBanRecord(
     val blockStoreAccess: Boolean = false,
     val penaltyPoints: Int = 0,
     val reason: String = "",
-    val bannedBy: String = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
+    val bannedBy: String = "",
     val expiresAtMs: Long = 0L,
     val updatedAtMs: Long = 0L,
 ) {
@@ -557,7 +557,7 @@ object AdminBatchCatalogFactory {
                 pricePoints = (priceOverride ?: base.pricePoints).coerceIn(0, 100_000),
                 rarity = rarityOverride ?: base.rarity,
                 active = true,
-                createdBy = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
+                createdBy = "",
                 updatedAtMs = now + idx,
             )
         }

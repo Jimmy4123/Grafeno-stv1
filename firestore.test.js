@@ -432,6 +432,82 @@ test("PlaybackSessions: owner create/update/list + bounds enforcement", async ()
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("playback_sessions").get());
 });
 
+test("SyncTombstones: owner CRUD + schema/immutability enforcement + cross-user/unauth denied", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const aliceCol = aliceDb.collection("users").doc(ALICE_UID).collection("sync_tombstones");
+  const docId = "SAVED_ANIME__frieren";
+
+  const validPayload = {
+    userId: ALICE_UID,
+    tombstoneKey: docId,
+    entityType: "SAVED_ANIME",
+    entityKey: "frieren",
+    deletedAtMs: 1700000000000,
+    createdAt: pastDate(1000),
+    updatedAt: pastDate(1000),
+  };
+
+  // Unauthenticated denied
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("sync_tombstones").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("sync_tombstones").doc(docId).set(validPayload));
+
+  // Owner create / get / list / update
+  await assertSucceeds(aliceCol.doc(docId).set(validPayload));
+  await assertSucceeds(aliceCol.doc(docId).get());
+  await assertSucceeds(aliceCol.get());
+  await assertSucceeds(
+    aliceCol.doc(docId).update({
+      deletedAtMs: 1700000050000,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Invalid entityType / mismatched tombstoneKey / extra field denied
+  await assertFails(
+    aliceCol.doc("INVALID__x").set({
+      ...validPayload,
+      tombstoneKey: "INVALID__x",
+      entityType: "INVALID",
+      entityKey: "x",
+    })
+  );
+  await assertFails(
+    aliceCol.doc("WATCH_HISTORY__ep1").set({
+      ...validPayload,
+      tombstoneKey: "DIFFERENT_KEY",
+      entityType: "WATCH_HISTORY",
+      entityKey: "ep1",
+    })
+  );
+  await assertFails(
+    aliceCol.doc("SAVED_ANIME__extra").set({
+      ...validPayload,
+      tombstoneKey: "SAVED_ANIME__extra",
+      entityKey: "extra",
+      extraField: true,
+    })
+  );
+
+  // Immutable field update denied
+  await assertFails(
+    aliceCol.doc(docId).update({
+      entityKey: "other-anime",
+      deletedAtMs: 1700000060000,
+      updatedAt: pastDate(400),
+    })
+  );
+
+  // Cross-user read / write / delete denied
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("sync_tombstones").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("sync_tombstones").doc(docId).get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("sync_tombstones").doc(docId).delete());
+
+  // Owner delete allowed
+  await assertSucceeds(aliceCol.doc(docId).delete());
+});
+
 test("PublicProfiles & PublicLibrary: public readable by guests and others; edits strictly owner-only with nested modular schema bounds", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
@@ -590,8 +666,9 @@ test("Hidden public profiles, libraries, and handles are inaccessible except to 
   const visibleOwnerDb = testEnv.authenticatedContext(visibleUid).firestore();
   const guestDb = testEnv.unauthenticatedContext().firestore();
   const moderatorDb = testEnv.authenticatedContext("admin_uid_001", {
-    email: "saoblood77@gmail.com",
+    email: "superadmin-test@example.com",
     email_verified: true,
+    superAdmin: true,
   }).firestore();
 
   await assertSucceeds(ownerDb.collection("public_profiles").doc(hiddenUid).get());
@@ -643,7 +720,7 @@ test("Hidden public profiles, libraries, and handles are inaccessible except to 
     blockStoreAccess: false,
     penaltyPoints: 0,
     reason: "Prueba de ocultación",
-    bannedBy: "saoblood77@gmail.com",
+    bannedBy: "superadmin-test@example.com",
     expiresAtMs: 0,
     updatedAtMs: Date.now(),
     createdAt: pastDate(),
@@ -1032,18 +1109,19 @@ test("StoreWallet: owner-only access and non-decreasing spentPoints enforcement"
   );
 });
 
-test("StoreCosmetics: public read; create/update/delete strictly limited to verified saoblood77@gmail.com", async () => {
-  const ADMIN_EMAIL = "saoblood77@gmail.com";
+test("StoreCosmetics: public read; create/update/delete strictly limited to superAdmin custom claim", async () => {
+  const ADMIN_EMAIL = "superadmin-test@example.com";
   const adminDb = testEnv
     .authenticatedContext("admin_uid_001", {
       email: ADMIN_EMAIL,
       email_verified: true,
+      superAdmin: true,
     })
     .firestore();
   const unverifiedAdminDb = testEnv
-    .authenticatedContext("admin_uid_unverified", {
+    .authenticatedContext("admin_uid_no_claim", {
       email: ADMIN_EMAIL,
-      email_verified: false,
+      email_verified: true,
     })
     .firestore();
   const aliceDb = testEnv
@@ -1109,18 +1187,19 @@ test("StoreCosmetics: public read; create/update/delete strictly limited to veri
   await assertSucceeds(adminDb.collection("store_cosmetics").doc(itemId).delete());
 });
 
-test("StoreConfig: public read; deleting/restoring starter IDs strictly restricted to verified saoblood77@gmail.com", async () => {
-  const ADMIN_EMAIL = "saoblood77@gmail.com";
+test("StoreConfig: public read; deleting/restoring starter IDs strictly restricted to superAdmin custom claim", async () => {
+  const ADMIN_EMAIL = "superadmin-test@example.com";
   const adminDb = testEnv
     .authenticatedContext("admin_uid_001", {
       email: ADMIN_EMAIL,
       email_verified: true,
+      superAdmin: true,
     })
     .firestore();
   const unverifiedAdminDb = testEnv
-    .authenticatedContext("admin_uid_unverified", {
+    .authenticatedContext("admin_uid_no_claim", {
       email: ADMIN_EMAIL,
-      email_verified: false,
+      email_verified: true,
     })
     .firestore();
   const aliceDb = testEnv
@@ -1167,12 +1246,13 @@ test("StoreConfig: public read; deleting/restoring starter IDs strictly restrict
   await assertSucceeds(adminDb.collection("store_config").doc("catalog").delete());
 });
 
-test("GlobalEvents: public read; create/update/pin/delete restricted to verified saoblood77@gmail.com with field bounds", async () => {
-  const ADMIN_EMAIL = "saoblood77@gmail.com";
+test("GlobalEvents: public read; create/update/pin/delete restricted to superAdmin custom claim with field bounds", async () => {
+  const ADMIN_EMAIL = "superadmin-test@example.com";
   const adminDb = testEnv
     .authenticatedContext("admin_uid_001", {
       email: ADMIN_EMAIL,
       email_verified: true,
+      superAdmin: true,
     })
     .firestore();
   const aliceDb = testEnv
@@ -1232,11 +1312,12 @@ test("GlobalEvents: public read; create/update/pin/delete restricted to verified
 });
 
 test("AdminGrants: owner and admin can read; only verified admin can list or modify coins & gifted items", async () => {
-  const ADMIN_EMAIL = "saoblood77@gmail.com";
+  const ADMIN_EMAIL = "superadmin-test@example.com";
   const adminDb = testEnv
     .authenticatedContext("admin_uid_001", {
       email: ADMIN_EMAIL,
       email_verified: true,
+      superAdmin: true,
     })
     .firestore();
   const aliceDb = testEnv
@@ -1303,11 +1384,12 @@ test("AdminGrants: owner and admin can read; only verified admin can list or mod
 });
 
 test("UserBans: admin can ban/unban, purge public profile, and banned users are blocked from public/wallet writes", async () => {
-  const ADMIN_EMAIL = "saoblood77@gmail.com";
+  const ADMIN_EMAIL = "superadmin-test@example.com";
   const adminDb = testEnv
     .authenticatedContext("admin_uid_001", {
       email: ADMIN_EMAIL,
       email_verified: true,
+      superAdmin: true,
     })
     .firestore();
   const aliceDb = testEnv
@@ -1653,12 +1735,12 @@ test("PointClaims & PurchaseReceipts & Wallet: anti-farming monotonicity and imm
 });
 
 test("AdminRoles, Delegated Capabilities, EconomyConfig, AuditLogs & Duration-aware Bans", async () => {
-  const ADMIN_EMAIL = "saoblood77@gmail.com";
+  const ADMIN_EMAIL = "superadmin-test@example.com";
   const CATALOG_MOD_UID = "mod_catalog_uid";
   const USER_MOD_UID = "mod_users_uid";
 
   const superAdminDb = testEnv
-    .authenticatedContext("admin_uid_001", { email: ADMIN_EMAIL, email_verified: true })
+    .authenticatedContext("admin_uid_001", { email: ADMIN_EMAIL, email_verified: true, superAdmin: true })
     .firestore();
   const catalogModDb = testEnv
     .authenticatedContext(CATALOG_MOD_UID, { email: "catmod@example.com", email_verified: true })
@@ -1897,11 +1979,12 @@ test("AdminRoles, Delegated Capabilities, EconomyConfig, AuditLogs & Duration-aw
 });
 
 test("PublicUserProfile & StoreCosmeticItem: placementConfig, bannerAudio, and custom frame media validation", async () => {
-  const ADMIN_EMAIL = "saoblood77@gmail.com";
+  const ADMIN_EMAIL = "superadmin-test@example.com";
   const superAdminDb = testEnv
     .authenticatedContext("admin_uid_media", {
       email: ADMIN_EMAIL,
       email_verified: true,
+      superAdmin: true,
     })
     .firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
@@ -2293,7 +2376,7 @@ test("episode_comments: public read, auth/anti-injection/rate-limit/ban enforcem
       canGrantRewards: false,
       canModerateUsers: true,
       active: true,
-      grantedBy: "saoblood77@gmail.com",
+      grantedBy: "superadmin-test@example.com",
       updatedAtMs: Date.now(),
       createdAt: pastDate(5000),
       updatedAt: pastDate(5000),
@@ -2691,11 +2774,12 @@ test("public_profiles: full 40-field Android payload create, update, atomic hand
 
 
 test("AdminIdentity: regular users cannot forge adminIdentity; Super Admin and canCustomizeIdentity admins can write validated style", async () => {
-  const ADMIN_EMAIL = "saoblood77@gmail.com";
+  const ADMIN_EMAIL = "superadmin-test@example.com";
   const adminDb = testEnv
     .authenticatedContext("super_admin_id", {
       email: ADMIN_EMAIL,
       email_verified: true,
+      superAdmin: true,
     })
     .firestore();
   const modUid = "mod_custom_id";
@@ -2923,9 +3007,9 @@ test("AdminIdentity: regular users cannot forge adminIdentity; Super Admin and c
 });
 
 test("Hardened admin rules: reports, templates, warnings, redeem codes, alerts, caps, and wallet reads", async () => {
-  const ADMIN_EMAIL = "saoblood77@gmail.com";
+  const ADMIN_EMAIL = "superadmin-test@example.com";
   const adminDb = testEnv
-    .authenticatedContext("super_admin_id", { email: ADMIN_EMAIL, email_verified: true })
+    .authenticatedContext("super_admin_id", { email: ADMIN_EMAIL, email_verified: true, superAdmin: true })
     .firestore();
   const aliceDb = testEnv
     .authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true })
@@ -3199,7 +3283,7 @@ test("Hardened admin rules: reports, templates, warnings, redeem codes, alerts, 
 });
 
 test("Hierarchy & 3-Tier Sanctions & PenaltyPoints: enforce rank levels, granular flags, and bounded penalties", async () => {
-  const ADMIN_EMAIL = "saoblood77@gmail.com";
+  const ADMIN_EMAIL = "superadmin-test@example.com";
   const superAdminUid = "sa_hier_uid";
   const adminRoleUid = "admin_lvl80_uid";
   const modRoleUid = "mod_lvl50_uid";
@@ -3207,7 +3291,7 @@ test("Hierarchy & 3-Tier Sanctions & PenaltyPoints: enforce rank levels, granula
   const peerModUid = "mod_lvl50_peer_uid";
   const regularUid = "regular_hier_uid";
 
-  const superAdminDb = testEnv.authenticatedContext(superAdminUid, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const superAdminDb = testEnv.authenticatedContext(superAdminUid, { email: ADMIN_EMAIL, email_verified: true, superAdmin: true }).firestore();
   const adminLvlDb = testEnv.authenticatedContext(adminRoleUid, { email: "admin80@example.com", email_verified: true }).firestore();
   const modLvlDb = testEnv.authenticatedContext(modRoleUid, { email: "mod50@example.com", email_verified: true }).firestore();
   const peerModDb = testEnv.authenticatedContext(peerModUid, { email: "mod50peer@example.com", email_verified: true }).firestore();
@@ -3513,7 +3597,7 @@ test("Economy gifts, polls, events and auctions enforce ownership and determinis
       giftDailySendCap: 25000,
       giftDailyReceiveCap: 50000,
       auctionMinIncrementPercent: 0.05,
-      updatedBy: "saoblood77@gmail.com",
+      updatedBy: "superadmin-test@example.com",
       updatedAtMs: nowMs,
       createdAt: ts,
       updatedAt: ts,
@@ -3687,7 +3771,7 @@ test("Economy gifts, polls, events and auctions enforce ownership and determinis
 
 test("Economy adjustments are immutable and restricted to authorized administrators", async () => {
   const regularDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
-  const superAdminDb = testEnv.authenticatedContext("economy_super_admin", { email: "saoblood77@gmail.com", email_verified: true }).firestore();
+  const superAdminDb = testEnv.authenticatedContext("economy_super_admin", { email: "superadmin-test@example.com", email_verified: true, superAdmin: true }).firestore();
   const ts = pastDate(500);
   const nowMs = Date.now();
 
@@ -3706,7 +3790,7 @@ test("Economy adjustments are immutable and restricted to authorized administrat
     targetUserId: ALICE_UID,
     targetLabel: "@alice",
     actorUid: "economy_super_admin",
-    actorLabel: "saoblood77@gmail.com",
+    actorLabel: "superadmin-test@example.com",
     action: "EMIT",
     amount: 100,
     reason: "Premio de evento validado",
@@ -3893,9 +3977,9 @@ test("Account deletion: standalone deletes of protected and economy docs fail; a
 });
 
 test("GlobalEvents Update type: enforces HTTPS URLs and valid displayLocations", async () => {
-  const ADMIN_EMAIL = "saoblood77@gmail.com";
+  const ADMIN_EMAIL = "superadmin-test@example.com";
   const adminDb = testEnv
-    .authenticatedContext("admin_uid_001", { email: ADMIN_EMAIL, email_verified: true })
+    .authenticatedContext("admin_uid_001", { email: ADMIN_EMAIL, email_verified: true, superAdmin: true })
     .firestore();
   const guestDb = testEnv.unauthenticatedContext().firestore();
   const ts = pastDate();
@@ -3955,9 +4039,9 @@ test("GlobalEvents Update type: enforces HTTPS URLs and valid displayLocations",
 });
 
 test("Notifications: broadcast public read, direct privacy isolation, admin log restricted, burst caps enforced", async () => {
-  const ADMIN_EMAIL = "saoblood77@gmail.com";
+  const ADMIN_EMAIL = "superadmin-test@example.com";
   const adminDb = testEnv
-    .authenticatedContext("admin_uid_001", { email: ADMIN_EMAIL, email_verified: true })
+    .authenticatedContext("admin_uid_001", { email: ADMIN_EMAIL, email_verified: true, superAdmin: true })
     .firestore();
   const aliceDb = testEnv
     .authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true })
@@ -4052,3 +4136,100 @@ test("Notifications: broadcast public read, direct privacy isolation, admin log 
     aliceDb.collection("users").doc(ALICE_UID).collection("direct_notifications").doc("ntf_dir_01").delete()
   );
 });
+
+test("SuperAdmin custom claim: enforces strict boolean true, rejects email-only, spoofed claims, delegated admin, and supports UID-only actor", async () => {
+  const ts = pastDate();
+  const makeConfig = (updatedBy) => ({
+    docId: "catalog",
+    deletedItemIds: ["starter_item_1"],
+    updatedBy,
+    updatedAtMs: Date.now(),
+    createdAt: ts,
+    updatedAt: ts,
+  });
+
+  // 1. Valid boolean superAdmin: true with UID only (no email claim) succeeds
+  const claimOnlyUid = "sa_claim_only_uid";
+  const claimOnlyDb = testEnv.authenticatedContext(claimOnlyUid, { superAdmin: true }).firestore();
+  await assertSucceeds(claimOnlyDb.collection("store_config").doc("catalog").set(makeConfig(claimOnlyUid)));
+  await assertSucceeds(claimOnlyDb.collection("admin_roles").get());
+
+  // 2. Second superAdmin account works with zero rule changes
+  const secondSuperUid = "sa_second_uid";
+  const secondSuperDb = testEnv.authenticatedContext(secondSuperUid, {
+    email: "second-owner@example.com",
+    email_verified: true,
+    superAdmin: true,
+  }).firestore();
+  await assertSucceeds(secondSuperDb.collection("store_config").doc("catalog").update({
+    deletedItemIds: ["starter_item_1", "starter_item_2"],
+    updatedBy: "second-owner@example.com",
+    updatedAtMs: Date.now(),
+    updatedAt: ts,
+  }));
+
+  // 3. Verified email without superAdmin claim is strictly denied (even if email matches legacy owner format)
+  const legacyEmailDb = testEnv.authenticatedContext("legacy_email_uid", {
+    email: "superadmin-test@example.com",
+    email_verified: true,
+  }).firestore();
+  await assertFails(legacyEmailDb.collection("store_config").doc("catalog").update({
+    deletedItemIds: [],
+    updatedBy: "superadmin-test@example.com",
+    updatedAtMs: Date.now(),
+    updatedAt: ts,
+  }));
+  await assertFails(legacyEmailDb.collection("admin_roles").get());
+
+  // 4. Spoofed / non-boolean / false / wrong-key claims are strictly denied
+  const spoofedClaimsList = [
+    { superAdmin: "true" },
+    { superAdmin: 1 },
+    { superAdmin: false },
+    { role: "super_admin" },
+    { superadmin: true },
+  ];
+  for (let i = 0; i < spoofedClaimsList.length; i++) {
+    const uid = `spoof_uid_${i}`;
+    const db = testEnv.authenticatedContext(uid, spoofedClaimsList[i]).firestore();
+    await assertFails(db.collection("store_config").doc("catalog").update({
+      deletedItemIds: [],
+      updatedBy: uid,
+      updatedAtMs: Date.now(),
+      updatedAt: ts,
+    }));
+    await assertFails(db.collection("admin_roles").get());
+  }
+
+  // 5. Revoked claim (absent) loses access immediately
+  const revokedDb = testEnv.authenticatedContext(claimOnlyUid, {}).firestore();
+  await assertFails(revokedDb.collection("admin_roles").get());
+  await assertFails(revokedDb.collection("store_config").doc("catalog").delete());
+
+  // 6. Delegated roleLevel 80 Admin without superAdmin claim cannot list/manage admin_roles
+  const delegatedUid = "delegated_lvl80_claim_test";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("admin_roles").doc(delegatedUid).set({
+      userId: delegatedUid,
+      email: "delegated@example.com",
+      displayLabel: "Admin Delegado",
+      roleLevel: 80,
+      canManageCatalog: true,
+      canManageEvents: true,
+      canManageEconomy: true,
+      canGrantRewards: true,
+      canModerateUsers: true,
+      active: true,
+      grantedBy: claimOnlyUid,
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+  const delegatedDb = testEnv.authenticatedContext(delegatedUid, {
+    email: "delegated@example.com",
+    email_verified: true,
+  }).firestore();
+  await assertFails(delegatedDb.collection("admin_roles").get());
+});
+

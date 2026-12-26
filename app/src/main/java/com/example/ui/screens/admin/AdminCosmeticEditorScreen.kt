@@ -84,7 +84,6 @@ import com.example.data.local.BannerVideoProcessor
 import com.example.data.local.ProfileAudioProcessor
 import com.example.data.local.ProfileImageKind
 import com.example.data.local.ProfileImageProcessor
-import com.example.domain.model.AdminAccessPolicy
 import com.example.domain.model.BannerAudioConfig
 import com.example.domain.model.BannerAudioSourceType
 import com.example.domain.model.CosmeticPlacementConfig
@@ -1849,7 +1848,7 @@ fun AdminCosmeticEditorScreen(
                                                 bundleConfig = bundle,
                                                 active = activeFlag,
                                                 featured = featuredFlag,
-                                                createdBy = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
+                                                createdBy = "",
                                             ),
                                         )
                                     } else {
@@ -1881,7 +1880,7 @@ fun AdminCosmeticEditorScreen(
                                                 bannerAudio = finalAudio,
                                                 active = activeFlag,
                                                 featured = featuredFlag,
-                                                createdBy = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
+                                                createdBy = "",
                                             ),
                                         )
                                     }

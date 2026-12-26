@@ -76,10 +76,19 @@ import com.example.ui.components.ReportRequest
 import com.example.ui.components.SubmitReportDialog
 import com.example.core.network.UrlSecurity
 import com.example.data.remote.firebase.RemoteNotificationCoordinator
+import com.example.domain.events.ActionResolutionResult
+import com.example.domain.events.EventAction
+import com.example.domain.events.EventActionClickGuard
+import com.example.domain.events.EventActionCodec
+import com.example.domain.events.EventActionResolver
+import com.example.domain.events.InternalDestination
 import com.example.domain.model.AnimeCategory
 import com.example.domain.model.AnimeProviderId
 import com.example.domain.model.AnimeSummary
 import com.example.domain.model.NotificationCtaType
+import com.example.ui.components.events.EventsAndUpdatesSheet
+import com.example.ui.screens.profile.ProfileNavigationRequest
+import com.example.ui.screens.profile.ProfileTabTarget
 import com.example.ui.navigation.AdminConsoleRoute
 import com.example.ui.navigation.AdminNotificationsRoute
 import com.example.ui.navigation.AnimeDetailRoute
@@ -192,36 +201,43 @@ private fun AppAuthGate(app: KoriAnimeApp) {
     val authSkippedState by preferences.authSkippedFlow.collectAsStateWithLifecycle(initialValue = null)
     val suppressAutoSignIn by preferences.suppressAutoSignInFlow.collectAsStateWithLifecycle(initialValue = null)
     val user = currentUser
+    val coordinator = app.container.firestoreSyncCoordinator
+    val activeRootUserId: String? = when {
+        user != null && coordinator != null -> user.uid
+        authSkippedState == true -> "guest"
+        else -> null
+    }
+
+    if (user != null && coordinator != null) {
+        val uid = user.uid
+        LaunchedEffect(uid) {
+            preferences.setAuthSkipped(false)
+            preferences.setSuppressAutoSignIn(false)
+        }
+        val cloudSessionViewModel: CloudSessionViewModel = viewModel(
+            key = uid,
+            factory = CloudSessionViewModel.factory(
+                syncCoordinator = coordinator,
+                currentUserId = uid,
+            ),
+        )
+        // Keep session ViewModel active across tab switches and route retention
+        cloudSessionViewModel.syncState.collectAsStateWithLifecycle()
+    } else if (authSkippedState == true) {
+        LaunchedEffect(Unit) {
+            preferences.setLastActiveScope("guest")
+        }
+    }
 
     when {
-        user != null && app.container.firestoreSyncCoordinator != null -> {
-            val uid = user.uid
-            val coordinator = app.container.firestoreSyncCoordinator!!
-            LaunchedEffect(uid) {
-                preferences.setAuthSkipped(false)
-                preferences.setSuppressAutoSignIn(false)
-            }
-            val cloudSessionViewModel: CloudSessionViewModel = viewModel(
-                key = uid,
-                factory = CloudSessionViewModel.factory(
-                    syncCoordinator = coordinator,
-                    currentUserId = uid,
-                ),
-            )
-            // Keep session ViewModel active across tab switches
-            cloudSessionViewModel.syncState.collectAsStateWithLifecycle()
-            KoriAnimeRoot(app = app, currentUserId = uid)
+        activeRootUserId != null -> {
+            // Single positional call site preserves rememberNavController() and active screen
+            // when transitioning from "guest" to an authenticated UID.
+            KoriAnimeRoot(app = app, currentUserId = activeRootUserId)
         }
 
         authSkippedState == null -> {
             ArcticBackdrop {}
-        }
-
-        authSkippedState == true -> {
-            LaunchedEffect(Unit) {
-                preferences.setLastActiveScope("guest")
-            }
-            KoriAnimeRoot(app = app, currentUserId = "guest")
         }
 
         else -> {
@@ -281,7 +297,16 @@ private fun KoriAnimeRoot(
     val ownBanRecord by profileViewModel.ownBanRecord.collectAsStateWithLifecycle()
     val adminAccess by profileViewModel.adminAccess.collectAsStateWithLifecycle()
     val activeGlobalEvents by profileViewModel.activeGlobalEvents.collectAsStateWithLifecycle()
+    val storeCatalog by profileViewModel.storeCatalog.collectAsStateWithLifecycle()
     val isStoreBusy by profileViewModel.isStoreBusy.collectAsStateWithLifecycle()
+    val seenEventIdsFlow = remember(currentUserId) {
+        app.container.preferencesRepository.seenEventIdsFlowFor(currentUserId)
+    }
+    val seenEventIds by seenEventIdsFlow.collectAsStateWithLifecycle(initialValue = emptySet())
+    var pendingProfileNavRequest by remember { mutableStateOf<ProfileNavigationRequest?>(null) }
+    var profileNavSeq by remember { mutableStateOf(0L) }
+    var showEventsUpdatesSheet by remember { mutableStateOf(false) }
+    val eventActionGuard = remember { EventActionClickGuard(minIntervalMs = 450L) }
     val pendingCollisionFlow = remember(app.container.firestoreSyncCoordinator) {
         app.container.firestoreSyncCoordinator?.pendingHandleCollision
             ?: kotlinx.coroutines.flow.MutableStateFlow(null)
@@ -829,43 +854,109 @@ private fun KoriAnimeRoot(
         pendingReportRequest = req
     }
 
-    val handleEventCta: (GlobalEventAnnouncement) -> Unit = { event ->
-        when (event.ctaType) {
-            EventCtaType.STORE, EventCtaType.PROFILE -> handleTabSelection(TopLevelTab.PROFILE)
-            EventCtaType.ANIME -> openAnimeSafe(event.ctaTarget)
-            EventCtaType.EXTERNAL_URL -> {
-                if (!UrlSecurity.openExternalHttpsUrl(appContext, event.ctaTarget)) {
+    fun requestProfileTab(
+        targetTab: ProfileTabTarget,
+        storeCategory: com.example.domain.model.StoreCategory? = null,
+        highlightItemId: String? = null,
+    ) {
+        profileNavSeq += 1L
+        pendingProfileNavRequest = ProfileNavigationRequest(
+            requestId = profileNavSeq,
+            targetTab = targetTab,
+            storeCategory = storeCategory,
+            highlightItemId = highlightItemId,
+        )
+        handleTabSelection(TopLevelTab.PROFILE)
+    }
+
+    fun executeInternalDestination(
+        destination: InternalDestination,
+        storeCategory: com.example.domain.model.StoreCategory? = null,
+        highlightItemId: String? = null,
+        animeSlug: String? = null,
+    ) {
+        if (!animeSlug.isNullOrBlank()) {
+            openAnimeSafe(animeSlug)
+            return
+        }
+        when (destination) {
+            InternalDestination.HOME -> handleTabSelection(TopLevelTab.HOME)
+            InternalDestination.SEARCH -> handleTabSelection(TopLevelTab.SEARCH)
+            InternalDestination.COLLECTION -> handleTabSelection(TopLevelTab.COLLECTION)
+            InternalDestination.STATS -> handleTabSelection(TopLevelTab.STATS)
+            InternalDestination.PROFILE -> requestProfileTab(ProfileTabTarget.MY_PROFILE)
+            InternalDestination.STORE -> requestProfileTab(
+                targetTab = ProfileTabTarget.STORE,
+                storeCategory = storeCategory,
+                highlightItemId = highlightItemId,
+            )
+            InternalDestination.INVENTORY -> requestProfileTab(ProfileTabTarget.INVENTORY)
+            InternalDestination.COMMUNITY -> requestProfileTab(ProfileTabTarget.COMMUNITY)
+            InternalDestination.SETTINGS -> navigateSingleTopGuarded(SettingsRoute, "settings")
+            InternalDestination.APPEARANCE -> navigateSingleTopGuarded(AppearanceStudioRoute, "appearance")
+            InternalDestination.ECONOMY_OVERVIEW ->
+                navigateSingleTopGuarded(EconomyHubRoute(EconomyTab.OVERVIEW), "economy_overview")
+            InternalDestination.ECONOMY_COMMUNITY ->
+                navigateSingleTopGuarded(EconomyHubRoute(EconomyTab.COMMUNITY), "economy_community")
+            InternalDestination.ECONOMY_CLUBS ->
+                navigateSingleTopGuarded(EconomyHubRoute(EconomyTab.CLUBS), "economy_clubs")
+            InternalDestination.ECONOMY_AUCTIONS ->
+                navigateSingleTopGuarded(EconomyHubRoute(EconomyTab.AUCTIONS), "economy_auctions")
+            InternalDestination.ECONOMY_MISSIONS ->
+                navigateSingleTopGuarded(EconomyHubRoute(EconomyTab.MISSIONS), "economy_missions")
+            InternalDestination.ECONOMY_RANKINGS ->
+                navigateSingleTopGuarded(EconomyHubRoute(EconomyTab.RANKINGS), "economy_rankings")
+            InternalDestination.NEWS_FEED -> showEventsUpdatesSheet = true
+        }
+    }
+
+    fun executeEventAction(action: EventAction?, guardKey: String) {
+        if (!eventActionGuard.allow(guardKey)) return
+        when (val result = EventActionResolver.resolve(action = action, storeCatalog = storeCatalog)) {
+            is ActionResolutionResult.ExecuteInternal -> executeInternalDestination(
+                destination = result.destination,
+                storeCategory = result.storeCategory,
+                highlightItemId = result.highlightItemId,
+                animeSlug = result.animeSlug,
+            )
+            is ActionResolutionResult.ExecuteExternal -> {
+                if (!UrlSecurity.openExternalHttpsUrl(appContext, result.safeUrl)) {
                     rootScope.launch {
                         app.container.notificationHub.post(
-                            message = "El enlace externo no es válido o no pudo abrirse.",
+                            message = "No se pudo abrir ${result.title}. Verifica que tengas una app compatible.",
                             severity = NotificationSeverity.WARNING,
                             dedupKey = "event_ext_url_err",
                         )
                     }
                 }
             }
-            EventCtaType.NONE -> Unit
+            is ActionResolutionResult.Failed -> {
+                rootScope.launch {
+                    val fallback = result.fallbackDestination
+                    app.container.notificationHub.post(
+                        message = result.reason,
+                        severity = NotificationSeverity.WARNING,
+                        dedupKey = "event_action_failed",
+                        actionLabel = if (fallback != null) result.fallbackLabel else null,
+                        onAction = if (fallback != null) {
+                            { executeInternalDestination(fallback) }
+                        } else {
+                            null
+                        },
+                    )
+                }
+            }
         }
     }
 
+    val handleEventCta: (GlobalEventAnnouncement) -> Unit = { event ->
+        val decoded = EventActionCodec.decodeFromGlobalEvent(event)
+        executeEventAction(action = decoded, guardKey = "evt_${event.eventId}_${event.ctaType.name}_${event.ctaTarget}")
+    }
+
     val handleNotificationCta: (NotificationCtaType, String) -> Unit = { ctaType, rawTarget ->
-        when (ctaType) {
-            NotificationCtaType.HOME -> handleTabSelection(TopLevelTab.HOME)
-            NotificationCtaType.PROFILE, NotificationCtaType.STORE -> handleTabSelection(TopLevelTab.PROFILE)
-            NotificationCtaType.ANIME -> openAnimeSafe(rawTarget)
-            NotificationCtaType.EXTERNAL_URL -> {
-                if (!UrlSecurity.openExternalHttpsUrl(appContext, rawTarget)) {
-                    rootScope.launch {
-                        app.container.notificationHub.post(
-                            message = "El enlace de la notificación no es válido.",
-                            severity = NotificationSeverity.WARNING,
-                            dedupKey = "notif_ext_url_err",
-                        )
-                    }
-                }
-            }
-            NotificationCtaType.NONE -> Unit
-        }
+        val decoded = EventActionCodec.decodeFromNotification(ctaType, rawTarget)
+        executeEventAction(action = decoded, guardKey = "notif_${ctaType.name}_$rawTarget")
     }
 
     val notificationsRepoForSync = app.container.adminNotificationsRepository
@@ -1007,6 +1098,8 @@ private fun KoriAnimeRoot(
                         activeGlobalEvents = activeGlobalEvents,
                         isSignedIn = currentUserId != "guest",
                         onEventCtaClick = handleEventCta,
+                        onOpenAllEvents = { showEventsUpdatesSheet = true },
+                        seenEventIds = seenEventIds,
                         onOpenProfile = { handleTabSelection(TopLevelTab.PROFILE) },
                     )
                 }
@@ -1100,6 +1193,14 @@ private fun KoriAnimeRoot(
                             navigateSingleTopGuarded(EconomyHubRoute(initialTab = tab), "economy_${tab.name}")
                         },
                         onEventCtaClick = handleEventCta,
+                        onOpenAllEvents = { showEventsUpdatesSheet = true },
+                        seenEventIds = seenEventIds,
+                        navigationRequest = pendingProfileNavRequest,
+                        onNavigationRequestConsumed = { consumedId ->
+                            if (pendingProfileNavRequest?.requestId == consumedId) {
+                                pendingProfileNavRequest = null
+                            }
+                        },
                         contentBottomPadding = dockReservedPadding,
                         contentStartPadding = railReservedStartPadding,
                         scrollToTopSignal = scrollToTopSignals[TopLevelTab.PROFILE] ?: 0,
@@ -1599,6 +1700,30 @@ private fun KoriAnimeRoot(
                         rawCode = code,
                         onSuccess = { showRedeemDialog = false },
                     )
+                },
+            )
+        }
+
+        if (showEventsUpdatesSheet) {
+            EventsAndUpdatesSheet(
+                events = activeGlobalEvents,
+                seenEventIds = seenEventIds,
+                isSignedIn = currentUserId != "guest",
+                onDismiss = { showEventsUpdatesSheet = false },
+                onMarkEventsSeen = { ids ->
+                    rootScope.launch {
+                        app.container.preferencesRepository.markEventIdsSeenFor(currentUserId, ids)
+                    }
+                },
+                onEventCtaClick = handleEventCta,
+                onExternalLinkRejected = {
+                    rootScope.launch {
+                        app.container.notificationHub.post(
+                            message = "El enlace externo no es válido o no pudo abrirse.",
+                            severity = NotificationSeverity.WARNING,
+                            dedupKey = "event_ext_url_err",
+                        )
+                    }
                 },
             )
         }

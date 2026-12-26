@@ -33,12 +33,15 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -212,6 +215,7 @@ private object WarmBannerPlayerHolder {
                     runCatching {
                         if (tv != null) target.clearVideoTextureView(tv)
                         target.pause()
+                        syncBannerAudioTrack(target, muted = true, volume = 0f)
                     }
                 }
             }
@@ -306,20 +310,48 @@ private fun buildBannerExoPlayer(context: Context): ExoPlayer {
         .build()
     val trackSelector = DefaultTrackSelector(appContext).apply {
         parameters = buildUponParameters()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
             .setMaxVideoSize(BANNER_VIDEO_MAX_WIDTH, BANNER_VIDEO_MAX_HEIGHT)
             .setMaxVideoFrameRate(BANNER_VIDEO_MAX_FPS)
             .build()
     }
+    val renderersFactory = DefaultRenderersFactory(appContext)
+        .setEnableDecoderFallback(true)
+    val audioAttributes = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+        .build()
     val dataSourceFactory = BannerMediaCache.createDataSourceFactory(appContext, okHttpClient)
-    return ExoPlayer.Builder(appContext)
+    return ExoPlayer.Builder(appContext, renderersFactory)
         .setLoadControl(loadControl)
         .setTrackSelector(trackSelector)
         .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+        .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ false)
+        .setHandleAudioBecomingNoisy(false)
         .build()
         .apply {
             repeatMode = Player.REPEAT_MODE_ONE
+            volume = 0f
             playWhenReady = false
         }
+}
+
+private fun syncBannerAudioTrack(
+    player: ExoPlayer,
+    muted: Boolean,
+    volume: Float,
+) {
+    val safeVolume = volume.coerceIn(0f, 1f)
+    val disableAudio = muted || safeVolume <= 0f
+    val currentParams = player.trackSelectionParameters
+    val isCurrentlyDisabled = C.TRACK_TYPE_AUDIO in currentParams.disabledTrackTypes
+    if (isCurrentlyDisabled != disableAudio) {
+        player.trackSelectionParameters = currentParams
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, disableAudio)
+            .build()
+    }
+    player.volume = if (disableAudio) 0f else safeVolume
 }
 
 /**
@@ -551,7 +583,7 @@ fun ProfileBannerVideoSurface(
             player.playbackState != Player.STATE_IDLE
         ) {
             player.repeatMode = Player.REPEAT_MODE_ONE
-            player.volume = if (muted) 0f else volume.coerceIn(0f, 1f)
+            syncBannerAudioTrack(player, muted = muted, volume = volume)
             player.playWhenReady = true
             firstFrameRendered = true
             return@LaunchedEffect
@@ -603,7 +635,7 @@ fun ProfileBannerVideoSurface(
 
         hadError.set(false)
         player.repeatMode = Player.REPEAT_MODE_ONE
-        player.volume = if (muted) 0f else volume.coerceIn(0f, 1f)
+        syncBannerAudioTrack(player, muted = muted, volume = volume)
         player.setMediaItem(itemBuilder.build())
         player.prepare()
         player.playWhenReady = true
@@ -613,7 +645,7 @@ fun ProfileBannerVideoSurface(
     }
 
     LaunchedEffect(player, muted, volume) {
-        player.volume = if (muted) 0f else volume.coerceIn(0f, 1f)
+        syncBannerAudioTrack(player, muted = muted, volume = volume)
     }
 
     DisposableEffect(lifecycleOwner, player) {

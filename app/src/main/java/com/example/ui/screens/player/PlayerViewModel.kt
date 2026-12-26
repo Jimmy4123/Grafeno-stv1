@@ -560,46 +560,56 @@ class PlayerViewModel(
         bypassCache: Boolean,
         attemptedTracks: Set<AudioTrackType> = setOf(audio),
     ) {
-        val rawFinalList = repository.prepareServersParallel(
-            slug = slug,
-            episodeNumber = episodeNumber,
-            audio = audio,
-            sources = embeds,
-            bypassCache = bypassCache,
-            providerId = providerId,
-            canonicalEpisodeUrl = canonicalEpisodeUrl(episodeNumber),
-        ) { rawProgressive ->
-            val progressive = overlaySessionFailures(rawProgressive)
-            val waitedLongEnough = (safeMonotonicMs() - currentPrimaryWaitStartedMonoMs) >= PRIMARY_WAIT_TIMEOUT_MS
-            val bestPlayable = pickBestPlayable(
-                entries = progressive,
-                preferredServer = preferredServerName,
-                allowLastResortNow = waitedLongEnough,
-            )
+        val rawFinalList = try {
+            repository.prepareServersParallel(
+                slug = slug,
+                episodeNumber = episodeNumber,
+                audio = audio,
+                sources = embeds,
+                bypassCache = bypassCache,
+                providerId = providerId,
+                canonicalEpisodeUrl = canonicalEpisodeUrl(episodeNumber),
+            ) { rawProgressive ->
+                val progressive = overlaySessionFailures(rawProgressive)
+                val waitedLongEnough = (safeMonotonicMs() - currentPrimaryWaitStartedMonoMs) >= PRIMARY_WAIT_TIMEOUT_MS
+                val bestPlayable = pickBestPlayable(
+                    entries = progressive,
+                    preferredServer = preferredServerName,
+                    allowLastResortNow = waitedLongEnough,
+                )
 
-            var newlySelectedDirectUrl: String? = null
-            var didSelect = false
-            _uiState.update { st ->
-                if (st.resolvedPlayback == null && bestPlayable != null) {
-                    newlySelectedDirectUrl = (bestPlayable.playback as? ResolvedPlayback.DirectStream)?.streamUrl
-                    didSelect = true
-                    st.copy(
-                        preparedServers = progressive,
-                        selectedSource = bestPlayable.source,
-                        resolvedPlayback = bestPlayable.playback,
-                        presentationMode = defaultModeFor(bestPlayable.playback),
+                var newlySelectedDirectUrl: String? = null
+                var didSelect = false
+                _uiState.update { st ->
+                    if (st.resolvedPlayback == null && bestPlayable != null) {
+                        newlySelectedDirectUrl = (bestPlayable.playback as? ResolvedPlayback.DirectStream)?.streamUrl
+                        didSelect = true
+                        st.copy(
+                            preparedServers = progressive,
+                            selectedSource = bestPlayable.source,
+                            resolvedPlayback = bestPlayable.playback,
+                            presentationMode = defaultModeFor(bestPlayable.playback),
+                        )
+                    } else {
+                        st.copy(preparedServers = progressive)
+                    }
+                }
+                if (didSelect) {
+                    repository.setActivePlaybackUrl(newlySelectedDirectUrl)
+                    PlayerLogger.i(
+                        "server_selected",
+                        mapOf("episode" to episodeNumber, "server" to bestPlayable?.source?.server, "progressive" to true),
                     )
-                } else {
-                    st.copy(preparedServers = progressive)
                 }
             }
-            if (didSelect) {
-                repository.setActivePlaybackUrl(newlySelectedDirectUrl)
-                PlayerLogger.i(
-                    "server_selected",
-                    mapOf("episode" to episodeNumber, "server" to bestPlayable?.source?.server, "progressive" to true),
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            _uiState.update { st ->
+                st.copy(
+                    isProbingServers = false,
+                    preparedServers = finalizeStuckProbingEntries(st.preparedServers),
                 )
             }
+            throw cancel
         }
 
         val finalList = overlaySessionFailures(rawFinalList)
@@ -996,6 +1006,23 @@ class PlayerViewModel(
             PlayerPresentationMode.IFRAME_WITH_HUD
         }
 
+    private fun finalizeStuckProbingEntries(entries: List<PreparedServerEntry>): List<PreparedServerEntry> =
+        entries.map { entry ->
+            if (entry.healthState != ServerHealthState.PROBING) {
+                entry
+            } else {
+                entry.copy(
+                    playback = entry.playback ?: ResolvedPlayback.WebEmbed(
+                        embedUrl = entry.source.url,
+                        headers = emptyMap(),
+                        source = entry.source,
+                    ),
+                    healthState = ServerHealthState.EMBED_READY,
+                    diagnosticNote = "Iframe listo (sondeo cancelado)",
+                )
+            }
+        }
+
     fun onPlaybackStarted(source: VideoSource) {
         val currentEp = _uiState.value.episodeNumber
         // Stop remaining server probes immediately once a server is actively playing.
@@ -1003,7 +1030,18 @@ class PlayerViewModel(
             activeSlug = slug,
             activeEpisodeNumber = currentEp,
             cancelActiveEpisodeRemaining = true,
+            providerId = providerId,
         )
+        _uiState.update { st ->
+            if (st.isProbingServers || st.preparedServers.any { it.healthState == ServerHealthState.PROBING }) {
+                st.copy(
+                    isProbingServers = false,
+                    preparedServers = finalizeStuckProbingEntries(st.preparedServers),
+                )
+            } else {
+                st
+            }
+        }
         viewModelScope.launch {
             repository.reportServerSuccess(source)
         }

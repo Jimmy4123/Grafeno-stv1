@@ -395,3 +395,57 @@ data class PlaybackSessionDoc(
         }
     }
 }
+
+@Keep
+@IgnoreExtraProperties
+data class SyncTombstoneDoc(
+    val userId: String = "",
+    val tombstoneKey: String = "",
+    val entityType: String = "",
+    val entityKey: String = "",
+    val deletedAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    fun toCreateMap(ownerUid: String): Map<String, Any> = mapOf(
+        "userId" to ownerUid,
+        "tombstoneKey" to deterministicDocId(entityType, entityKey),
+        "entityType" to entityType.trim().take(32),
+        "entityKey" to entityKey.trim().take(180),
+        "deletedAtMs" to deletedAtMs.coerceAtLeast(0L),
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp(),
+    )
+
+    fun toUpdateMap(): Map<String, Any> = mapOf(
+        "deletedAtMs" to deletedAtMs.coerceAtLeast(0L),
+        "updatedAt" to FieldValue.serverTimestamp(),
+    )
+
+    fun toRoomEntity(): com.example.data.local.SyncTombstoneEntity {
+        val rawKey = com.example.data.local.SyncTombstoneEntity.keyFor(entityType, entityKey)
+        return com.example.data.local.SyncTombstoneEntity(
+            tombstoneKey = rawKey,
+            entityType = entityType.trim(),
+            entityKey = entityKey.trim(),
+            deletedAtMs = deletedAtMs.coerceAtLeast(0L),
+        )
+    }
+
+    companion object {
+        fun deterministicDocId(entityType: String, entityKey: String): String =
+            sanitizeFirestoreDocId("${entityType.trim()}__${entityKey.trim()}").take(128)
+
+        fun fromRoomEntity(
+            entity: com.example.data.local.SyncTombstoneEntity,
+            ownerUid: String,
+        ): SyncTombstoneDoc = SyncTombstoneDoc(
+            userId = ownerUid,
+            tombstoneKey = deterministicDocId(entity.entityType, entity.entityKey),
+            entityType = entity.entityType.trim().take(32),
+            entityKey = entity.entityKey.trim().take(180),
+            deletedAtMs = entity.deletedAtMs.coerceAtLeast(0L),
+        )
+    }
+}
+

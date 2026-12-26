@@ -10,6 +10,7 @@ import com.example.data.local.PlaybackSessionEntity
 import com.example.data.local.SavedAnimeEntity
 import com.example.data.local.SearchHistoryEntity
 import com.example.data.local.ServerHealthEntity
+import com.example.data.local.SyncTombstoneEntity
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.local.WatchHistoryEntity
 import com.example.data.player.ServerPrewarmEngine
@@ -502,6 +503,7 @@ class AnimeRepository(
             updatedAt = now,
         )
         dao.upsertSavedAnime(entity)
+        dao.deleteSyncTombstone(SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, sourceKey))
         if (detail.genres.isNotEmpty()) {
             preferences.saveAnimeGenres(sourceKey, detail.genres)
         }
@@ -519,6 +521,7 @@ class AnimeRepository(
             updatedAt = System.currentTimeMillis(),
         )
         dao.upsertSavedAnime(updated)
+        dao.deleteSyncTombstone(SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, slug))
         cloudSync?.pushSavedAnimeAsync(updated)
         if (status == WatchStatus.COMPLETED) {
             awardPointsIfEligible(completedSlug = slug)
@@ -526,16 +529,33 @@ class AnimeRepository(
     }
 
     suspend fun removeSavedAnime(slug: String) {
+        val deletedAt = System.currentTimeMillis()
+        val tombstone = SyncTombstoneEntity(
+            tombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, slug),
+            entityType = SyncTombstoneEntity.TYPE_SAVED_ANIME,
+            entityKey = slug,
+            deletedAtMs = deletedAt,
+        )
+        dao.upsertSyncTombstone(tombstone)
         dao.deleteSavedAnime(slug)
-        cloudSync?.deleteSavedAnimeAsync(slug)
+        cloudSync?.deleteSavedAnimeAsync(slug, deletedAt)
     }
 
     suspend fun toggleQuickSave(summary: AnimeSummary): Boolean {
         val sourceKey = summary.sourceKey
         val existing = dao.getSavedEntry(sourceKey)
         return if (existing != null) {
+            val deletedAt = System.currentTimeMillis()
+            dao.upsertSyncTombstone(
+                SyncTombstoneEntity(
+                    tombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, sourceKey),
+                    entityType = SyncTombstoneEntity.TYPE_SAVED_ANIME,
+                    entityKey = sourceKey,
+                    deletedAtMs = deletedAt,
+                ),
+            )
             dao.deleteSavedAnime(sourceKey)
-            cloudSync?.deleteSavedAnimeAsync(sourceKey)
+            cloudSync?.deleteSavedAnimeAsync(sourceKey, deletedAt)
             false
         } else {
             val now = System.currentTimeMillis()
@@ -555,6 +575,7 @@ class AnimeRepository(
                 updatedAt = now,
             )
             dao.upsertSavedAnime(entity)
+            dao.deleteSyncTombstone(SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, sourceKey))
             cloudSync?.pushSavedAnimeAsync(entity)
             awardPointsIfEligible(savedSlug = sourceKey)
             true
@@ -583,6 +604,7 @@ class AnimeRepository(
                 completed = true,
             )
             dao.upsertWatchHistory(entity)
+            dao.deleteSyncTombstone(SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, key))
             cloudSync?.pushWatchHistoryAsync(entity)
             val completedTitleSlug = syncLibraryStatusAfterProgress(
                 sourceKey,
@@ -595,8 +617,17 @@ class AnimeRepository(
                 completedSlug = completedTitleSlug,
             )
         } else {
+            val deletedAt = System.currentTimeMillis()
+            dao.upsertSyncTombstone(
+                SyncTombstoneEntity(
+                    tombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, key),
+                    entityType = SyncTombstoneEntity.TYPE_WATCH_HISTORY,
+                    entityKey = key,
+                    deletedAtMs = deletedAt,
+                ),
+            )
             dao.deleteHistoryEntry(key)
-            cloudSync?.deleteWatchHistoryAsync(key)
+            cloudSync?.deleteWatchHistoryAsync(key, deletedAt)
         }
     }
 
@@ -641,11 +672,11 @@ class AnimeRepository(
         } else {
             positionMs.coerceAtLeast(0L)
         }
-        val completed = when {
-            effectiveDurationMs > 0L && clampedPositionMs >= (effectiveDurationMs * 0.85f) -> true
-            existing?.completed == true && durationMs <= 0L -> true
-            else -> false
-        }
+        val completed = resolveEpisodeCompletedState(
+            existingCompleted = existing?.completed == true,
+            positionMs = clampedPositionMs,
+            durationMs = effectiveDurationMs,
+        )
         val resolvedCategoryId = dao.getSavedEntry(slug)?.categoryId ?: categoryId
         val entity = WatchHistoryEntity(
             key = key,
@@ -660,6 +691,7 @@ class AnimeRepository(
             completed = completed,
         )
         dao.upsertWatchHistory(entity)
+        dao.deleteSyncTombstone(SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, key))
         cloudSync?.pushWatchHistoryAsync(entity)
         val cachedTotalEpisodes = remote.getCachedAnimeDetail(slug)?.let { detail ->
             detail.episodesCount.coerceAtLeast(detail.episodes.size)
@@ -824,6 +856,7 @@ class AnimeRepository(
             dao.clearWatchHistory()
             dao.clearPlaybackSessions()
             dao.clearSearchHistory()
+            dao.clearSyncTombstones()
         }
         clearAllCache()
     }
@@ -877,34 +910,71 @@ class AnimeRepository(
         val scope = preferences.scopeKeyFor(activeScopeProvider())
         val eco = activeEconomyConfig
         val today = todayDateKey()
+        val nowMs = System.currentTimeMillis()
         var awardedNow = 0
         var changed = false
+        val newPendingDeltas = mutableListOf<com.example.domain.model.PendingPointClaimDelta>()
 
         val updated = preferences.updatePointClaimsFor(scope) { current ->
             val baseDaily = if (current.dailyDateKey == today) current.dailyEarnedPoints else 0
-            val remainingCap = (eco.dailyEarnedCap - baseDaily).coerceAtLeast(0)
+            var remainingCap = (eco.dailyEarnedCap - baseDaily).coerceAtLeast(0)
 
             if (remainingCap <= 0) {
                 current
             } else {
-                var rawGain = 0
+                var rawAwarded = 0
+                val localDeltas = mutableListOf<com.example.domain.model.PendingPointClaimDelta>()
+
                 val nextEpisodes = if (!episodeKey.isNullOrBlank() && episodeKey !in current.claimedEpisodeKeys) {
-                    rawGain += eco.pointsPerEpisode
+                    val gain = eco.pointsPerEpisode.coerceAtLeast(0).coerceAtMost(remainingCap)
+                    remainingCap -= gain
+                    rawAwarded += gain
                     changed = true
+                    localDeltas.add(
+                        com.example.domain.model.PendingPointClaimDelta(
+                            kind = com.example.domain.model.PendingPointClaimDelta.KIND_EPISODE,
+                            claimKey = episodeKey,
+                            points = gain,
+                            dateKey = today,
+                            createdAtMs = nowMs,
+                        ),
+                    )
                     current.claimedEpisodeKeys + episodeKey
                 } else {
                     current.claimedEpisodeKeys
                 }
                 val nextCompleted = if (!completedSlug.isNullOrBlank() && completedSlug !in current.claimedCompletedSlugs) {
-                    rawGain += eco.pointsPerCompletedTitle
+                    val gain = eco.pointsPerCompletedTitle.coerceAtLeast(0).coerceAtMost(remainingCap)
+                    remainingCap -= gain
+                    rawAwarded += gain
                     changed = true
+                    localDeltas.add(
+                        com.example.domain.model.PendingPointClaimDelta(
+                            kind = com.example.domain.model.PendingPointClaimDelta.KIND_COMPLETED,
+                            claimKey = completedSlug,
+                            points = gain,
+                            dateKey = today,
+                            createdAtMs = nowMs,
+                        ),
+                    )
                     current.claimedCompletedSlugs + completedSlug
                 } else {
                     current.claimedCompletedSlugs
                 }
                 val nextSaved = if (!savedSlug.isNullOrBlank() && savedSlug !in current.claimedSavedSlugs) {
-                    rawGain += eco.pointsPerSavedTitle
+                    val gain = eco.pointsPerSavedTitle.coerceAtLeast(0).coerceAtMost(remainingCap)
+                    remainingCap -= gain
+                    rawAwarded += gain
                     changed = true
+                    localDeltas.add(
+                        com.example.domain.model.PendingPointClaimDelta(
+                            kind = com.example.domain.model.PendingPointClaimDelta.KIND_SAVED,
+                            claimKey = savedSlug,
+                            points = gain,
+                            dateKey = today,
+                            createdAtMs = nowMs,
+                        ),
+                    )
                     current.claimedSavedSlugs + savedSlug
                 } else {
                     current.claimedSavedSlugs
@@ -913,7 +983,9 @@ class AnimeRepository(
                 if (!changed) {
                     current
                 } else {
-                    awardedNow = rawGain.coerceAtMost(remainingCap)
+                    awardedNow = rawAwarded
+                    newPendingDeltas.clear()
+                    newPendingDeltas.addAll(localDeltas)
                     current.copy(
                         claimedEpisodeKeys = nextEpisodes,
                         claimedCompletedSlugs = nextCompleted,
@@ -921,14 +993,20 @@ class AnimeRepository(
                         dailyDateKey = today,
                         dailyEarnedPoints = baseDaily + awardedNow,
                         lifetimeEarnedPoints = current.lifetimeEarnedPoints + awardedNow,
-                        updatedAtMs = System.currentTimeMillis(),
+                        updatedAtMs = nowMs,
                     )
                 }
             }
         }
 
+        if (changed && newPendingDeltas.isNotEmpty()) {
+            preferences.appendPendingPointDeltasFor(scope, newPendingDeltas)
+        }
         if (changed && scope != "guest") {
-            cloudSync?.pushPointClaimsAsync(updated)
+            cloudSync?.pushPointClaimsAsync(
+                claims = updated,
+                deltaIds = newPendingDeltas.map { it.compositeId }.toSet(),
+            )
         }
         if (awardedNow > 0) {
             notificationHub?.post(
@@ -967,14 +1045,37 @@ class AnimeRepository(
     }
 
     suspend fun clearWatchHistory() {
+        val deletedAt = System.currentTimeMillis()
+        val existingKeys = dao.observeHistory().first().map { it.key }
+        if (existingKeys.isNotEmpty()) {
+            dao.upsertSyncTombstones(
+                existingKeys.map { entryKey ->
+                    SyncTombstoneEntity(
+                        tombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, entryKey),
+                        entityType = SyncTombstoneEntity.TYPE_WATCH_HISTORY,
+                        entityKey = entryKey,
+                        deletedAtMs = deletedAt,
+                    )
+                },
+            )
+        }
         dao.clearWatchHistory()
         dao.clearPlaybackSessions()
-        cloudSync?.clearWatchHistoryAsync()
+        cloudSync?.clearWatchHistoryAsync(existingKeys, deletedAt)
     }
 
     suspend fun deleteWatchHistoryEntry(key: String) {
+        val deletedAt = System.currentTimeMillis()
+        dao.upsertSyncTombstone(
+            SyncTombstoneEntity(
+                tombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, key),
+                entityType = SyncTombstoneEntity.TYPE_WATCH_HISTORY,
+                entityKey = key,
+                deletedAtMs = deletedAt,
+            ),
+        )
         dao.deleteHistoryEntry(key)
-        cloudSync?.deleteWatchHistoryAsync(key)
+        cloudSync?.deleteWatchHistoryAsync(key, deletedAt)
     }
 
     suspend fun recordSearchHistory(filter: CatalogFilterQuery) {
@@ -1013,8 +1114,22 @@ class AnimeRepository(
     }
 
     suspend fun clearSavedLibrary() {
+        val deletedAt = System.currentTimeMillis()
+        val existingSlugs = dao.observeSavedAnime().first().map { it.slug }
+        if (existingSlugs.isNotEmpty()) {
+            dao.upsertSyncTombstones(
+                existingSlugs.map { slug ->
+                    SyncTombstoneEntity(
+                        tombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, slug),
+                        entityType = SyncTombstoneEntity.TYPE_SAVED_ANIME,
+                        entityKey = slug,
+                        deletedAtMs = deletedAt,
+                    )
+                },
+            )
+        }
         dao.clearSavedAnime()
-        cloudSync?.clearSavedAnimeAsync()
+        cloudSync?.clearSavedAnimeAsync(existingSlugs, deletedAt)
     }
 
     suspend fun clearServerHealth() {
@@ -1046,4 +1161,18 @@ class AnimeRepository(
         loader.memoryCache?.clear()
         loader.diskCache?.clear()
     }
+}
+
+/**
+ * Episode completion is monotonic during playback progress updates:
+ * once completed, rewatching or rewinding below 85% keeps the episode completed.
+ * Only an explicit unmark/delete action removes completion.
+ */
+internal fun resolveEpisodeCompletedState(
+    existingCompleted: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+): Boolean {
+    if (existingCompleted) return true
+    return durationMs > 0L && positionMs.coerceIn(0L, durationMs) >= (durationMs * 0.85f)
 }

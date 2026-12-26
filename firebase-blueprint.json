@@ -1181,6 +1181,24 @@
         "alertId", "category", "severity", "title", "summary",
         "actorUid", "acknowledged", "createdAtMs", "createdAt", "updatedAt"
       ]
+    },
+    "SyncTombstoneRecord": {
+      "title": "SyncTombstoneRecord",
+      "description": "Deletion tombstone preventing deleted saved anime or watch history entries from reappearing when an offline device reconnects.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "tombstoneKey": { "type": "string" },
+        "entityType": { "type": "string", "enum": ["SAVED_ANIME", "WATCH_HISTORY"] },
+        "entityKey": { "type": "string" },
+        "deletedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "tombstoneKey", "entityType", "entityKey",
+        "deletedAtMs", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1199,6 +1217,10 @@
     "/users/{userId}/playback_sessions/{sessionId}": {
       "schema": { "$ref": "#/entities/PlaybackSessionRecord" },
       "description": "User's playback telemetry sessions for statistics."
+    },
+    "/users/{userId}/sync_tombstones/{docId}": {
+      "schema": { "$ref": "#/entities/SyncTombstoneRecord" },
+      "description": "Deletion tombstones for saved_anime and watch_history cross-device sync."
     },
     "/users/{userId}/store_wallet/{docId}": {
       "schema": { "$ref": "#/entities/StoreWalletState" },

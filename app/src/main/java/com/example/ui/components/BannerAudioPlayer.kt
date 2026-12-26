@@ -9,10 +9,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -20,6 +23,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.example.KoriAnimeApp
@@ -59,6 +63,8 @@ private fun ActiveProfileBannerAudioPlayer(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentMuted by rememberUpdatedState(muted)
+    val currentVolume by rememberUpdatedState(safeConfig.volume)
 
     val player = remember(context) {
         val appContext = context.applicationContext
@@ -73,8 +79,16 @@ private fun ActiveProfileBannerAudioPlayer(
             .setTargetBufferBytes(2 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
-        val builder = ExoPlayer.Builder(appContext)
+        val renderersFactory = DefaultRenderersFactory(appContext)
+            .setEnableDecoderFallback(true)
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+        val builder = ExoPlayer.Builder(appContext, renderersFactory)
             .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ false)
+            .setHandleAudioBecomingNoisy(false)
         if (okHttpClient != null) {
             val dataSourceFactory = DefaultDataSource.Factory(
                 appContext,
@@ -135,22 +149,47 @@ private fun ActiveProfileBannerAudioPlayer(
             )
         }
 
+        val safeVolume = safeConfig.volume.coerceIn(0f, 1f)
+        val shouldPlayAudio = !muted && safeVolume > 0f
         player.repeatMode = if (safeConfig.loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-        player.volume = if (muted) 0f else safeConfig.volume.coerceIn(0f, 1f)
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, !shouldPlayAudio)
+            .build()
+        player.volume = if (shouldPlayAudio) safeVolume else 0f
         player.setMediaItem(itemBuilder.build())
         player.prepare()
-        player.playWhenReady = true
+        player.playWhenReady = shouldPlayAudio
     }
 
     LaunchedEffect(player, muted, safeConfig.volume) {
-        player.volume = if (muted) 0f else safeConfig.volume.coerceIn(0f, 1f)
+        val safeVolume = safeConfig.volume.coerceIn(0f, 1f)
+        val shouldPlayAudio = !muted && safeVolume > 0f
+        val currentParams = player.trackSelectionParameters
+        val isDisabled = C.TRACK_TYPE_AUDIO in currentParams.disabledTrackTypes
+        if (isDisabled == shouldPlayAudio) {
+            player.trackSelectionParameters = currentParams
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, !shouldPlayAudio)
+                .build()
+        }
+        player.volume = if (shouldPlayAudio) safeVolume else 0f
+        if (shouldPlayAudio) {
+            if (player.playbackState != Player.STATE_IDLE) player.play()
+        } else {
+            player.pause()
+        }
     }
 
     DisposableEffect(lifecycleOwner, player) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> player.pause()
-                Lifecycle.Event.ON_RESUME -> player.play()
+                Lifecycle.Event.ON_RESUME -> {
+                    if (!currentMuted && currentVolume > 0f && player.playbackState != Player.STATE_IDLE) {
+                        player.play()
+                    }
+                }
                 else -> Unit
             }
         }

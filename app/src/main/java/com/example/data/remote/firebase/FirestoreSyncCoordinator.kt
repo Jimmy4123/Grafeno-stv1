@@ -10,10 +10,12 @@ import com.example.core.concurrency.AppDispatchers
 import com.example.data.local.KoriDao
 import com.example.data.local.PlaybackSessionEntity
 import com.example.data.local.SavedAnimeEntity
+import com.example.data.local.SyncTombstoneEntity
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.local.WatchHistoryEntity
 import com.example.domain.model.HandleValidator
 import com.example.domain.model.MediaSourceType
+import com.example.domain.model.PendingPointClaimDelta
 import com.example.domain.model.PointClaimsState
 import com.example.domain.model.ProfileArtworkCatalog
 import com.example.domain.model.PublicUserProfile
@@ -67,6 +69,7 @@ class FirestoreSyncCoordinator(
 ) {
     companion object {
         private const val MAX_PROVISION_ATTEMPTS = 3
+        private const val TOMBSTONE_RETENTION_MS = 90L * 24L * 60L * 60L * 1000L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + AppDispatchers.io)
@@ -268,6 +271,7 @@ class FirestoreSyncCoordinator(
             dao.clearWatchHistory()
             dao.clearPlaybackSessions()
             dao.clearSearchHistory()
+            dao.clearSyncTombstones()
             _syncState.value = CloudSyncState.Idle
         }
     }
@@ -318,6 +322,7 @@ class FirestoreSyncCoordinator(
             dao.clearWatchHistory()
             dao.clearPlaybackSessions()
             dao.clearSearchHistory()
+            dao.clearSyncTombstones()
             _syncState.value = CloudSyncState.Idle
         }
     }
@@ -430,47 +435,131 @@ class FirestoreSyncCoordinator(
             attempt = provisionAttempts[uid] ?: 1,
         )
 
-        // 2. Saved anime library
+        // 1b. Merge deletion tombstones (local + remote) before reconciling library/history
+        val nowMs = System.currentTimeMillis()
+        val pruneCutoffMs = (nowMs - TOMBSTONE_RETENTION_MS).coerceAtLeast(0L)
+        dao.pruneSyncTombstonesOlderThan(pruneCutoffMs)
+        val remoteTombstonesResult = firestoreRepo.getSyncTombstonesList(uid)
+        if (remoteTombstonesResult.isFailure) {
+            Log.w(
+                "FirestoreSync",
+                "getSyncTombstonesList failed for $uid: ${remoteTombstonesResult.exceptionOrNull()?.message}",
+            )
+        }
+        val remoteTombstones = remoteTombstonesResult.getOrDefault(emptyList())
+        val localTombstones = dao.getAllSyncTombstones()
+        val mergedTombstones = mutableMapOf<String, SyncTombstoneEntity>()
+        localTombstones.forEach { local ->
+            if (local.deletedAtMs >= pruneCutoffMs) mergedTombstones[local.tombstoneKey] = local
+        }
+        remoteTombstones.forEach { doc ->
+            val remoteEntity = doc.toRoomEntity()
+            if (remoteEntity.deletedAtMs < pruneCutoffMs) return@forEach
+            val existing = mergedTombstones[remoteEntity.tombstoneKey]
+            if (existing == null || remoteEntity.deletedAtMs > existing.deletedAtMs) {
+                mergedTombstones[remoteEntity.tombstoneKey] = remoteEntity
+            }
+        }
+        if (mergedTombstones.isNotEmpty()) {
+            dao.upsertSyncTombstones(mergedTombstones.values.toList())
+        }
+        val remoteTombstoneMap = remoteTombstones
+            .map { it.toRoomEntity() }
+            .associateBy { it.tombstoneKey }
+        if (pushLocalData) {
+            mergedTombstones.values.forEach { t ->
+                val remoteT = remoteTombstoneMap[t.tombstoneKey]
+                if (remoteT == null || t.deletedAtMs > remoteT.deletedAtMs) {
+                    firestoreRepo.upsertSyncTombstone(t)
+                }
+            }
+        }
+        if (remoteTombstones.any { it.deletedAtMs < pruneCutoffMs }) {
+            firestoreRepo.deleteSyncTombstonesOlderThan(pruneCutoffMs)
+        }
+
+        val savedTombstones = mergedTombstones.values
+            .filter { it.entityType == SyncTombstoneEntity.TYPE_SAVED_ANIME }
+            .associate { it.entityKey to it.deletedAtMs }
+        val historyTombstones = mergedTombstones.values
+            .filter { it.entityType == SyncTombstoneEntity.TYPE_WATCH_HISTORY }
+            .associate { it.entityKey to it.deletedAtMs }
+
+        // 2. Saved anime library (tombstone-aware merge)
         val remoteSaved = firestoreRepo.getSavedAnimeList(uid).getOrThrow()
-        val remoteSavedBySlug = remoteSaved.associateBy { it.slug }
-        knownRemoteSavedSlugs = remoteSavedBySlug.keys
-        val localSavedBySlug = dao.observeSavedAnime().first().associateBy { it.slug }
-
-        remoteSaved.forEach { remote ->
-            val local = localSavedBySlug[remote.slug]
-            if (local == null || remote.updatedAtMs > local.updatedAt) {
-                dao.upsertSavedAnime(remote.toRoomEntity())
-            }
+        val localSaved = dao.observeSavedAnime().first()
+        val savedPlan = planTombstoneAwareMerge(
+            localItems = localSaved,
+            remoteItems = remoteSaved,
+            tombstones = savedTombstones,
+            pushLocalData = pushLocalData,
+            localKeyOf = { it.slug },
+            remoteKeyOf = { it.slug },
+            localUpdatedAtOf = { it.updatedAt },
+            remoteUpdatedAtOf = { it.updatedAtMs },
+        )
+        savedPlan.toDeleteLocalKeys.forEach { slug ->
+            dao.deleteSavedAnime(slug)
         }
-        if (pushLocalData) {
-            localSavedBySlug.values.forEach { local ->
-                val remote = remoteSavedBySlug[local.slug]
-                if (remote == null || local.updatedAt > remote.updatedAtMs) {
-                    firestoreRepo.upsertSavedAnime(local)
-                }
-            }
+        savedPlan.toUpsertLocal.forEach { remote ->
+            dao.upsertSavedAnime(remote.toRoomEntity())
         }
+        savedPlan.toDeleteRemoteKeys.forEach { slug ->
+            firestoreRepo.deleteSavedAnime(slug)
+        }
+        savedPlan.toUpsertRemote.forEach { local ->
+            firestoreRepo.upsertSavedAnime(local)
+        }
+        savedPlan.staleTombstonesToDelete.forEach { slug ->
+            dao.deleteSyncTombstone(SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, slug))
+            firestoreRepo.deleteSyncTombstone(SyncTombstoneEntity.TYPE_SAVED_ANIME, slug)
+        }
+        knownRemoteSavedSlugs = (remoteSaved.map { it.slug }.toSet() - savedPlan.toDeleteRemoteKeys.toSet()) +
+            savedPlan.toUpsertRemote.map { it.slug }
 
-        // 3. Watch history
+        // 3. Watch history (tombstone-aware merge + monotonic completed flag)
         val remoteHistory = firestoreRepo.getWatchHistoryList(uid).getOrThrow()
+        val localHistory = dao.observeHistory().first()
+        val localHistoryByKey = localHistory.associateBy { it.key }
         val remoteHistoryByKey = remoteHistory.associateBy { it.entryKey }
-        knownRemoteHistoryKeys = remoteHistoryByKey.keys
-        val localHistoryByKey = dao.observeHistory().first().associateBy { it.key }
-
-        remoteHistory.forEach { remote ->
+        val historyPlan = planTombstoneAwareMerge(
+            localItems = localHistory,
+            remoteItems = remoteHistory,
+            tombstones = historyTombstones,
+            pushLocalData = pushLocalData,
+            localKeyOf = { it.key },
+            remoteKeyOf = { it.entryKey },
+            localUpdatedAtOf = { it.watchedAt },
+            remoteUpdatedAtOf = { it.watchedAtMs },
+        )
+        historyPlan.toDeleteLocalKeys.forEach { key ->
+            dao.deleteHistoryEntry(key)
+        }
+        historyPlan.toUpsertLocal.forEach { remote ->
             val local = localHistoryByKey[remote.entryKey]
-            if (local == null || remote.watchedAtMs > local.watchedAt) {
-                dao.upsertWatchHistory(remote.toRoomEntity())
+            val merged = remote.toRoomEntity().let { entity ->
+                if (local?.completed == true && !entity.completed) entity.copy(completed = true) else entity
             }
+            dao.upsertWatchHistory(merged)
         }
-        if (pushLocalData) {
-            localHistoryByKey.values.forEach { local ->
-                val remote = remoteHistoryByKey[local.key]
-                if (remote == null || local.watchedAt > remote.watchedAtMs) {
-                    firestoreRepo.upsertWatchHistory(local)
-                }
+        historyPlan.toDeleteRemoteKeys.forEach { key ->
+            firestoreRepo.deleteWatchHistory(key)
+        }
+        historyPlan.toUpsertRemote.forEach { local ->
+            val remote = remoteHistoryByKey[local.key]
+            val merged = if (remote?.completed == true && !local.completed) {
+                local.copy(completed = true)
+            } else {
+                local
             }
+            firestoreRepo.upsertWatchHistory(merged)
         }
+        historyPlan.staleTombstonesToDelete.forEach { key ->
+            dao.deleteSyncTombstone(SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, key))
+            firestoreRepo.deleteSyncTombstone(SyncTombstoneEntity.TYPE_WATCH_HISTORY, key)
+        }
+        knownRemoteHistoryKeys = (remoteHistory.map { it.entryKey }.toSet() - historyPlan.toDeleteRemoteKeys.toSet()) +
+            historyPlan.toUpsertRemote.map { it.key }
 
         // 4. Playback sessions
         val remoteSessions = firestoreRepo.getPlaybackSessionsList(uid).getOrThrow()
@@ -545,7 +634,7 @@ class FirestoreSyncCoordinator(
                 null
             }
 
-            // Merge PointClaimsState strictly inside this UID's scope
+            // Merge PointClaimsState strictly inside this UID's scope using offline per-key deltas
             val remoteClaimsResult = repo.getPointClaimsOnce(uid)
             val remoteClaims = if (remoteClaimsResult.isSuccess) {
                 remoteClaimsResult.getOrNull()
@@ -554,19 +643,29 @@ class FirestoreSyncCoordinator(
                 null
             }
             val localClaims = preferences.pointClaimsFlowFor(uid).first()
+            val pendingDeltas = preferences.getPendingPointDeltasFor(uid)
             val guestClaims = guestOnboarding?.third
-            val mergedClaims = mergePointClaims(
+            val mergeResult = mergePointClaimsWithDeltas(
                 remoteClaims = remoteClaims,
                 localClaims = localClaims,
                 guestClaims = guestClaims,
+                localPendingDeltas = pendingDeltas,
             )
+            val mergedClaims = mergeResult.mergedState
             preferences.savePointClaimsFor(uid, mergedClaims)
             val hasClaimData = mergedClaims.lifetimeEarnedPoints > 0 ||
                 mergedClaims.claimedEpisodeKeys.isNotEmpty() ||
                 mergedClaims.claimedCompletedSlugs.isNotEmpty() ||
                 mergedClaims.claimedSavedSlugs.isNotEmpty()
-            if (remoteClaimsResult.isSuccess && hasClaimData && mergedClaims != remoteClaims) {
-                repo.savePointClaims(uid, mergedClaims)
+            if (remoteClaimsResult.isSuccess) {
+                val pushSucceeded = if (hasClaimData && mergedClaims != remoteClaims) {
+                    repo.savePointClaims(uid, mergedClaims).isSuccess
+                } else {
+                    true
+                }
+                if (pushSucceeded && mergeResult.acknowledgedDeltaIds.isNotEmpty()) {
+                    preferences.clearAcknowledgedPendingPointDeltasFor(uid, mergeResult.acknowledgedDeltaIds)
+                }
             }
 
             // Hydrate StoreWallet strictly for this UID (never copy another account's wallet)
@@ -854,30 +953,13 @@ class FirestoreSyncCoordinator(
         remoteClaims: PointClaimsState?,
         localClaims: PointClaimsState,
         guestClaims: PointClaimsState?,
-    ): PointClaimsState {
-        val parts = listOfNotNull(remoteClaims, localClaims, guestClaims)
-        val mergedEpisodes = parts.flatMap { it.claimedEpisodeKeys }.toSet()
-        val mergedCompleted = parts.flatMap { it.claimedCompletedSlugs }.toSet()
-        val mergedSaved = parts.flatMap { it.claimedSavedSlugs }.toSet()
-        val latestDailyPart = parts
-            .filter { it.dailyDateKey.isNotBlank() }
-            .maxByOrNull { it.dailyDateKey }
-        val activeDateKey = latestDailyPart?.dailyDateKey.orEmpty()
-        val maxDailyEarned = if (activeDateKey.isNotEmpty()) {
-            parts.filter { it.dailyDateKey == activeDateKey }.maxOfOrNull { it.dailyEarnedPoints } ?: 0
-        } else {
-            0
-        }
-        return PointClaimsState(
-            claimedEpisodeKeys = mergedEpisodes,
-            claimedCompletedSlugs = mergedCompleted,
-            claimedSavedSlugs = mergedSaved,
-            dailyDateKey = activeDateKey,
-            dailyEarnedPoints = maxDailyEarned,
-            lifetimeEarnedPoints = parts.maxOfOrNull { it.lifetimeEarnedPoints } ?: 0,
-            updatedAtMs = parts.maxOfOrNull { it.updatedAtMs } ?: System.currentTimeMillis(),
-        )
-    }
+        localPendingDeltas: List<PendingPointClaimDelta> = emptyList(),
+    ): PointClaimsState = mergePointClaimsWithDeltas(
+        remoteClaims = remoteClaims,
+        localClaims = localClaims,
+        guestClaims = guestClaims,
+        localPendingDeltas = localPendingDeltas,
+    ).mergedState
 
     private fun attachRealtimeListenersLocked(uid: String) {
         val profileJob = scope.launch {
@@ -923,6 +1005,13 @@ class FirestoreSyncCoordinator(
                     }
 
                     delta.upserts.forEach { remote ->
+                        val tombstone = dao.getSyncTombstone(
+                            SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, remote.slug),
+                        )
+                        if (tombstone != null && tombstone.deletedAtMs >= remote.updatedAtMs) {
+                            dao.deleteSavedAnime(remote.slug)
+                            return@forEach
+                        }
                         val local = dao.getSavedEntry(remote.slug)
                         if (local == null || remote.updatedAtMs > local.updatedAt) {
                             dao.upsertSavedAnime(remote.toRoomEntity())
@@ -959,9 +1048,49 @@ class FirestoreSyncCoordinator(
                     }
 
                     delta.upserts.forEach { remote ->
+                        val tombstone = dao.getSyncTombstone(
+                            SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, remote.entryKey),
+                        )
+                        if (tombstone != null && tombstone.deletedAtMs >= remote.watchedAtMs) {
+                            dao.deleteHistoryEntry(remote.entryKey)
+                            return@forEach
+                        }
                         val local = dao.getHistoryEntry(remote.entryKey)
                         if (local == null || remote.watchedAtMs > local.watchedAt) {
-                            dao.upsertWatchHistory(remote.toRoomEntity())
+                            val merged = remote.toRoomEntity().let { entity ->
+                                if (local?.completed == true && !entity.completed) entity.copy(completed = true) else entity
+                            }
+                            dao.upsertWatchHistory(merged)
+                        }
+                    }
+                }
+        }
+
+        val tombstonesJob = scope.launch {
+            firestoreRepo.observeSyncTombstoneChanges(uid)
+                .catch { error ->
+                    unwrapFirestoreStreamError(error, "sync_tombstones")
+                }
+                .collect { delta ->
+                    delta.upserts.forEach { doc ->
+                        val remoteEntity = doc.toRoomEntity()
+                        val localTombstone = dao.getSyncTombstone(remoteEntity.tombstoneKey)
+                        if (localTombstone == null || remoteEntity.deletedAtMs > localTombstone.deletedAtMs) {
+                            dao.upsertSyncTombstone(remoteEntity)
+                        }
+                        when (remoteEntity.entityType) {
+                            SyncTombstoneEntity.TYPE_SAVED_ANIME -> {
+                                val localItem = dao.getSavedEntry(remoteEntity.entityKey)
+                                if (localItem != null && remoteEntity.deletedAtMs >= localItem.updatedAt) {
+                                    dao.deleteSavedAnime(remoteEntity.entityKey)
+                                }
+                            }
+                            SyncTombstoneEntity.TYPE_WATCH_HISTORY -> {
+                                val localItem = dao.getHistoryEntry(remoteEntity.entityKey)
+                                if (localItem != null && remoteEntity.deletedAtMs >= localItem.watchedAt) {
+                                    dao.deleteHistoryEntry(remoteEntity.entityKey)
+                                }
+                            }
                         }
                     }
                 }
@@ -1006,18 +1135,20 @@ class FirestoreSyncCoordinator(
                     }
                     .collect { state ->
                         val remoteClaims = (state as? CommunityLoadState.Success)?.data ?: return@collect
+                        val pendingDeltas = preferences.getPendingPointDeltasFor(uid)
                         preferences.updatePointClaimsFor(uid) { localClaims ->
                             mergePointClaims(
                                 remoteClaims = remoteClaims,
                                 localClaims = localClaims,
                                 guestClaims = null,
+                                localPendingDeltas = pendingDeltas,
                             )
                         }
                     }
             }
         }
 
-        listenerJobs = listOfNotNull(profileJob, savedJob, historyJob, sessionsJob, claimsJob)
+        listenerJobs = listOfNotNull(profileJob, savedJob, historyJob, tombstonesJob, sessionsJob, claimsJob)
     }
 
     private fun unwrapFirestoreStreamError(error: Throwable, streamName: String) {
@@ -1081,6 +1212,7 @@ class FirestoreSyncCoordinator(
         scope.launch {
             if (preferences.isAccountDeletionPending(user.uid)) return@launch
             val privateResult = firestoreRepo.upsertSavedAnime(entity)
+            firestoreRepo.deleteSyncTombstone(SyncTombstoneEntity.TYPE_SAVED_ANIME, entity.slug)
             if (privateResult.isFailure) enqueuePendingFullSyncAsync(user.uid)
             communityRepo?.let { repo ->
                 val profile = repo.getOwnPublicProfileOnce().getOrNull()
@@ -1097,12 +1229,19 @@ class FirestoreSyncCoordinator(
         }
     }
 
-    fun deleteSavedAnimeAsync(slug: String) {
+    fun deleteSavedAnimeAsync(slug: String, deletedAtMs: Long = System.currentTimeMillis()) {
         val user = auth.currentUser ?: return
         scope.launch {
             if (preferences.isAccountDeletionPending(user.uid)) return@launch
+            val tombstone = SyncTombstoneEntity(
+                tombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, slug),
+                entityType = SyncTombstoneEntity.TYPE_SAVED_ANIME,
+                entityKey = slug,
+                deletedAtMs = deletedAtMs,
+            )
+            val tombstoneResult = firestoreRepo.upsertSyncTombstone(tombstone)
             val privateResult = firestoreRepo.deleteSavedAnime(slug)
-            if (privateResult.isFailure) enqueuePendingFullSyncAsync(user.uid)
+            if (tombstoneResult.isFailure || privateResult.isFailure) enqueuePendingFullSyncAsync(user.uid)
             communityRepo?.let { repo ->
                 repo.deletePublicLibraryItem(slug)
                 val profile = repo.getOwnPublicProfileOnce().getOrNull()
@@ -1113,12 +1252,27 @@ class FirestoreSyncCoordinator(
         }
     }
 
-    fun clearSavedAnimeAsync() {
+    fun clearSavedAnimeAsync(
+        deletedSlugs: List<String> = emptyList(),
+        deletedAtMs: Long = System.currentTimeMillis(),
+    ) {
         val user = auth.currentUser ?: return
         scope.launch {
             if (preferences.isAccountDeletionPending(user.uid)) return@launch
+            var anyTombstoneFailure = false
+            deletedSlugs.forEach { slug ->
+                val res = firestoreRepo.upsertSyncTombstone(
+                    SyncTombstoneEntity(
+                        tombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, slug),
+                        entityType = SyncTombstoneEntity.TYPE_SAVED_ANIME,
+                        entityKey = slug,
+                        deletedAtMs = deletedAtMs,
+                    ),
+                )
+                if (res.isFailure) anyTombstoneFailure = true
+            }
             val privateResult = firestoreRepo.clearSavedAnime()
-            if (privateResult.isFailure) enqueuePendingFullSyncAsync(user.uid)
+            if (anyTombstoneFailure || privateResult.isFailure) enqueuePendingFullSyncAsync(user.uid)
             communityRepo?.let { repo ->
                 val profile = repo.getOwnPublicProfileOnce().getOrNull()
                 if (profile != null) {
@@ -1191,6 +1345,7 @@ class FirestoreSyncCoordinator(
         scope.launch {
             if (preferences.isAccountDeletionPending(uid)) return@launch
             val result = firestoreRepo.upsertWatchHistory(entity)
+            firestoreRepo.deleteSyncTombstone(SyncTombstoneEntity.TYPE_WATCH_HISTORY, entity.key)
             if (result.isFailure) {
                 enqueuePendingFullSyncAsync(uid)
             } else {
@@ -1199,22 +1354,45 @@ class FirestoreSyncCoordinator(
         }
     }
 
-    fun deleteWatchHistoryAsync(entryKey: String) {
+    fun deleteWatchHistoryAsync(entryKey: String, deletedAtMs: Long = System.currentTimeMillis()) {
         val uid = auth.currentUser?.uid ?: return
         scope.launch {
             if (preferences.isAccountDeletionPending(uid)) return@launch
+            val tombstoneResult = firestoreRepo.upsertSyncTombstone(
+                SyncTombstoneEntity(
+                    tombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, entryKey),
+                    entityType = SyncTombstoneEntity.TYPE_WATCH_HISTORY,
+                    entityKey = entryKey,
+                    deletedAtMs = deletedAtMs,
+                ),
+            )
             val result = firestoreRepo.deleteWatchHistory(entryKey)
-            if (result.isFailure) enqueuePendingFullSyncAsync(uid)
+            if (tombstoneResult.isFailure || result.isFailure) enqueuePendingFullSyncAsync(uid)
             else syncPublicProfileActivityOnly(uid)
         }
     }
 
-    fun clearWatchHistoryAsync() {
+    fun clearWatchHistoryAsync(
+        deletedKeys: List<String> = emptyList(),
+        deletedAtMs: Long = System.currentTimeMillis(),
+    ) {
         val uid = auth.currentUser?.uid ?: return
         scope.launch {
             if (preferences.isAccountDeletionPending(uid)) return@launch
+            var anyTombstoneFailure = false
+            deletedKeys.forEach { entryKey ->
+                val res = firestoreRepo.upsertSyncTombstone(
+                    SyncTombstoneEntity(
+                        tombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, entryKey),
+                        entityType = SyncTombstoneEntity.TYPE_WATCH_HISTORY,
+                        entityKey = entryKey,
+                        deletedAtMs = deletedAtMs,
+                    ),
+                )
+                if (res.isFailure) anyTombstoneFailure = true
+            }
             val result = firestoreRepo.clearWatchHistoryAndSessions()
-            if (result.isFailure) enqueuePendingFullSyncAsync(uid)
+            if (anyTombstoneFailure || result.isFailure) enqueuePendingFullSyncAsync(uid)
             else syncPublicProfileActivityOnly(uid)
         }
     }
@@ -1233,13 +1411,38 @@ class FirestoreSyncCoordinator(
         }
     }
 
-    fun pushPointClaimsAsync(claims: PointClaimsState) {
+    fun pushPointClaimsAsync(
+        claims: PointClaimsState,
+        deltaIds: Set<String> = emptySet(),
+    ) {
         val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
         val repo = communityRepo ?: return
         scope.launch {
             if (preferences.isAccountDeletionPending(uid)) return@launch
-            val result = repo.savePointClaims(uid, claims)
-            if (result.isFailure) enqueuePendingFullSyncAsync(uid)
+            val remoteResult = repo.getPointClaimsOnce(uid)
+            if (remoteResult.isFailure) {
+                enqueuePendingFullSyncAsync(uid)
+                return@launch
+            }
+            val remoteClaims = remoteResult.getOrNull()
+            val pendingDeltas = preferences.getPendingPointDeltasFor(uid)
+            val mergeResult = mergePointClaimsWithDeltas(
+                remoteClaims = remoteClaims,
+                localClaims = claims,
+                guestClaims = null,
+                localPendingDeltas = pendingDeltas,
+            )
+            val merged = mergeResult.mergedState
+            val result = repo.savePointClaims(uid, merged)
+            if (result.isFailure) {
+                enqueuePendingFullSyncAsync(uid)
+            } else {
+                preferences.savePointClaimsFor(uid, merged)
+                val toAck = mergeResult.acknowledgedDeltaIds + deltaIds
+                if (toAck.isNotEmpty()) {
+                    preferences.clearAcknowledgedPendingPointDeltasFor(uid, toAck)
+                }
+            }
         }
     }
 
@@ -1253,4 +1456,185 @@ class FirestoreSyncCoordinator(
             if (result.isFailure) enqueuePendingFullSyncAsync(user.uid)
         }
     }
+}
+
+internal data class TombstoneMergePlan<L, R>(
+    val toUpsertLocal: List<R>,
+    val toDeleteLocalKeys: List<String>,
+    val toUpsertRemote: List<L>,
+    val toDeleteRemoteKeys: List<String>,
+    val staleTombstonesToDelete: List<String>,
+)
+
+internal fun <L, R> planTombstoneAwareMerge(
+    localItems: List<L>,
+    remoteItems: List<R>,
+    tombstones: Map<String, Long>,
+    pushLocalData: Boolean,
+    localKeyOf: (L) -> String,
+    remoteKeyOf: (R) -> String,
+    localUpdatedAtOf: (L) -> Long,
+    remoteUpdatedAtOf: (R) -> Long,
+): TombstoneMergePlan<L, R> {
+    val localByKey = localItems.associateBy(localKeyOf)
+    val remoteByKey = remoteItems.associateBy(remoteKeyOf)
+    val allKeys = localByKey.keys + remoteByKey.keys
+
+    val toUpsertLocal = mutableListOf<R>()
+    val toDeleteLocalKeys = mutableListOf<String>()
+    val toUpsertRemote = mutableListOf<L>()
+    val toDeleteRemoteKeys = mutableListOf<String>()
+    val staleTombstonesToDelete = mutableListOf<String>()
+
+    for (key in allKeys) {
+        val local = localByKey[key]
+        val remote = remoteByKey[key]
+        val deletedAt = tombstones[key]
+
+        val localTs = local?.let(localUpdatedAtOf)
+        val remoteTs = remote?.let(remoteUpdatedAtOf)
+        val localAlive = local != null && localTs != null && (deletedAt == null || localTs > deletedAt)
+        val remoteAlive = remote != null && remoteTs != null && (deletedAt == null || remoteTs > deletedAt)
+
+        if (deletedAt != null) {
+            if (localAlive || remoteAlive) {
+                // Re-added or re-watched after deletion: item wins and stale tombstone is cleared.
+                staleTombstonesToDelete.add(key)
+            } else {
+                if (local != null) toDeleteLocalKeys.add(key)
+                if (remote != null) toDeleteRemoteKeys.add(key)
+                continue
+            }
+        }
+
+        if (remote != null && remoteAlive && (!localAlive || localTs == null || (remoteTs != null && remoteTs > localTs))) {
+            toUpsertLocal.add(remote)
+        }
+        if (pushLocalData && local != null && localAlive && (!remoteAlive || remoteTs == null || (localTs != null && localTs > remoteTs))) {
+            toUpsertRemote.add(local)
+        }
+    }
+
+    return TombstoneMergePlan(
+        toUpsertLocal = toUpsertLocal,
+        toDeleteLocalKeys = toDeleteLocalKeys,
+        toUpsertRemote = toUpsertRemote,
+        toDeleteRemoteKeys = toDeleteRemoteKeys,
+        staleTombstonesToDelete = staleTombstonesToDelete,
+    )
+}
+
+internal data class PointClaimsMergeResult(
+    val mergedState: PointClaimsState,
+    val acknowledgedDeltaIds: Set<String>,
+)
+
+internal fun mergePointClaimsWithDeltas(
+    remoteClaims: PointClaimsState?,
+    localClaims: PointClaimsState,
+    guestClaims: PointClaimsState?,
+    localPendingDeltas: List<PendingPointClaimDelta> = emptyList(),
+): PointClaimsMergeResult {
+    val parts = listOfNotNull(remoteClaims, localClaims, guestClaims)
+    val mergedEpisodes = parts.flatMap { it.claimedEpisodeKeys }.toSet()
+    val mergedCompleted = parts.flatMap { it.claimedCompletedSlugs }.toSet()
+    val mergedSaved = parts.flatMap { it.claimedSavedSlugs }.toSet()
+
+    val latestDailyPart = parts
+        .filter { it.dailyDateKey.isNotBlank() }
+        .maxByOrNull { it.dailyDateKey }
+    val activeDateKey = latestDailyPart?.dailyDateKey.orEmpty()
+
+    if (remoteClaims == null || localPendingDeltas.isEmpty()) {
+        val maxDailyEarned = if (activeDateKey.isNotEmpty()) {
+            parts.filter { it.dailyDateKey == activeDateKey }.maxOfOrNull { it.dailyEarnedPoints } ?: 0
+        } else {
+            0
+        }
+        return PointClaimsMergeResult(
+            mergedState = PointClaimsState(
+                claimedEpisodeKeys = mergedEpisodes,
+                claimedCompletedSlugs = mergedCompleted,
+                claimedSavedSlugs = mergedSaved,
+                dailyDateKey = activeDateKey,
+                dailyEarnedPoints = maxDailyEarned.coerceIn(0, 100_000),
+                lifetimeEarnedPoints = (parts.maxOfOrNull { it.lifetimeEarnedPoints } ?: 0).coerceIn(0, 10_000_000),
+                updatedAtMs = parts.maxOfOrNull { it.updatedAtMs } ?: System.currentTimeMillis(),
+            ),
+            acknowledgedDeltaIds = if (remoteClaims != null) {
+                localPendingDeltas.map { it.compositeId }.toSet()
+            } else {
+                emptySet()
+            },
+        )
+    }
+
+    var lifetimeAdd = 0
+    var dailyAdd = 0
+    val ackedIds = mutableSetOf<String>()
+    val seenKeys = mutableSetOf<String>()
+
+    localPendingDeltas.forEach { delta ->
+        if (!seenKeys.add(delta.compositeId)) {
+            ackedIds.add(delta.compositeId)
+            return@forEach
+        }
+        val alreadyClaimedRemotely = when (delta.kind) {
+            PendingPointClaimDelta.KIND_EPISODE -> delta.claimKey in remoteClaims.claimedEpisodeKeys
+            PendingPointClaimDelta.KIND_COMPLETED -> delta.claimKey in remoteClaims.claimedCompletedSlugs
+            PendingPointClaimDelta.KIND_SAVED -> delta.claimKey in remoteClaims.claimedSavedSlugs
+            else -> true
+        }
+        if (!alreadyClaimedRemotely && delta.points > 0) {
+            lifetimeAdd += delta.points
+            if (activeDateKey.isNotEmpty() && delta.dateKey == activeDateKey) {
+                dailyAdd += delta.points
+            }
+        }
+        ackedIds.add(delta.compositeId)
+    }
+
+    val baseLifetime = remoteClaims.lifetimeEarnedPoints.coerceAtLeast(0)
+    val mergedLifetime = maxOf(
+        baseLifetime + lifetimeAdd,
+        localClaims.lifetimeEarnedPoints.coerceAtLeast(0),
+        guestClaims?.lifetimeEarnedPoints?.coerceAtLeast(0) ?: 0,
+    ).coerceIn(0, 10_000_000)
+
+    val remoteDailyForActive = if (remoteClaims.dailyDateKey == activeDateKey) {
+        remoteClaims.dailyEarnedPoints.coerceAtLeast(0)
+    } else {
+        0
+    }
+    val localDailyForActive = if (localClaims.dailyDateKey == activeDateKey) {
+        localClaims.dailyEarnedPoints.coerceAtLeast(0)
+    } else {
+        0
+    }
+    val guestDailyForActive = if (guestClaims?.dailyDateKey == activeDateKey) {
+        guestClaims.dailyEarnedPoints.coerceAtLeast(0)
+    } else {
+        0
+    }
+    val mergedDaily = if (activeDateKey.isNotEmpty()) {
+        maxOf(remoteDailyForActive + dailyAdd, localDailyForActive, guestDailyForActive).coerceIn(0, 100_000)
+    } else {
+        0
+    }
+
+    return PointClaimsMergeResult(
+        mergedState = PointClaimsState(
+            claimedEpisodeKeys = mergedEpisodes,
+            claimedCompletedSlugs = mergedCompleted,
+            claimedSavedSlugs = mergedSaved,
+            dailyDateKey = activeDateKey,
+            dailyEarnedPoints = mergedDaily,
+            lifetimeEarnedPoints = mergedLifetime,
+            updatedAtMs = maxOf(
+                parts.maxOfOrNull { it.updatedAtMs } ?: 0L,
+                System.currentTimeMillis(),
+            ),
+        ),
+        acknowledgedDeltaIds = ackedIds,
+    )
 }

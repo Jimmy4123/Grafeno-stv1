@@ -92,4 +92,28 @@ interface KoriDao {
 
     @Query("DELETE FROM search_history")
     suspend fun clearSearchHistory()
+
+    @Query("SELECT * FROM sync_tombstones")
+    suspend fun getAllSyncTombstones(): List<SyncTombstoneEntity>
+
+    @Query("SELECT * FROM sync_tombstones WHERE entityType = :entityType")
+    suspend fun getSyncTombstonesByType(entityType: String): List<SyncTombstoneEntity>
+
+    @Query("SELECT * FROM sync_tombstones WHERE tombstoneKey = :tombstoneKey LIMIT 1")
+    suspend fun getSyncTombstone(tombstoneKey: String): SyncTombstoneEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSyncTombstone(entity: SyncTombstoneEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSyncTombstones(entities: List<SyncTombstoneEntity>)
+
+    @Query("DELETE FROM sync_tombstones WHERE tombstoneKey = :tombstoneKey")
+    suspend fun deleteSyncTombstone(tombstoneKey: String)
+
+    @Query("DELETE FROM sync_tombstones WHERE deletedAtMs < :cutoffMs")
+    suspend fun pruneSyncTombstonesOlderThan(cutoffMs: Long)
+
+    @Query("DELETE FROM sync_tombstones")
+    suspend fun clearSyncTombstones()
 }

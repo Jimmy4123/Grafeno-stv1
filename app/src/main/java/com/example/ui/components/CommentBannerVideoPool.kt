@@ -32,6 +32,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -275,13 +276,15 @@ object CommentBannerVideoPool {
             .build()
         val trackSelector = DefaultTrackSelector(appContext).apply {
             parameters = buildUponParameters()
-                .setRendererDisabled(C.TRACK_TYPE_AUDIO, true)
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
                 .setMaxVideoSize(COMMENT_VIDEO_MAX_WIDTH, COMMENT_VIDEO_MAX_HEIGHT)
                 .setMaxVideoFrameRate(COMMENT_VIDEO_MAX_FPS)
                 .build()
         }
+        val renderersFactory = DefaultRenderersFactory(appContext)
+            .setEnableDecoderFallback(true)
         val dataSourceFactory = BannerMediaCache.createDataSourceFactory(appContext, okHttpClient)
-        return ExoPlayer.Builder(appContext)
+        return ExoPlayer.Builder(appContext, renderersFactory)
             .setLoadControl(loadControl)
             .setTrackSelector(trackSelector)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))

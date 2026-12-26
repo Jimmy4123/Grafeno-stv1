@@ -3,7 +3,6 @@ package com.example.data.remote.firebase
 import androidx.annotation.Keep
 import com.example.core.concurrency.AppDispatchers
 import com.example.core.network.UrlSecurity
-import com.example.domain.model.AdminAccessPolicy
 import com.example.domain.model.NotificationAudience
 import com.example.domain.model.NotificationCtaType
 import com.example.domain.model.NotificationStylePreset
@@ -62,7 +61,7 @@ data class RemoteNotificationCampaignDoc(
     val stopped: Boolean = false,
     val startsAtMs: Long = 0L,
     val endsAtMs: Long = 0L,
-    val createdBy: String = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
+    val createdBy: String = "",
     val createdAtMs: Long = 0L,
     val updatedAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -138,7 +137,7 @@ data class RemoteNotificationCampaignDoc(
             "stopped" to stopped,
             "startsAtMs" to startsAtMs.coerceAtLeast(0L),
             "endsAtMs" to safeEnd,
-            "createdBy" to adminEmail.take(128).ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL },
+            "createdBy" to adminEmail.trim().take(128),
             "createdAtMs" to now,
             "updatedAtMs" to now,
             "createdAt" to FieldValue.serverTimestamp(),
@@ -185,7 +184,7 @@ data class RemoteNotificationCampaignDoc(
                 stopped = campaign.stopped,
                 startsAtMs = campaign.startsAtMs.coerceAtLeast(0L),
                 endsAtMs = campaign.endsAtMs.coerceAtLeast(0L),
-                createdBy = adminEmail.take(128).ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL },
+                createdBy = adminEmail.trim().take(128),
                 createdAtMs = now,
                 updatedAtMs = now,
             )
@@ -307,7 +306,7 @@ class AdminNotificationsRepository(
 
             val suffix = UUID.randomUUID().toString().replace("-", "").take(8)
             val docId = sanitizeFirestoreDocId("ntf_${System.currentTimeMillis()}_$suffix")
-            val adminEmail = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
+            val adminEmail = requireActorLabel(access, auth)
             val normalized = campaign.copy(
                 notificationId = docId,
                 ctaTarget = safeCtaTarget,

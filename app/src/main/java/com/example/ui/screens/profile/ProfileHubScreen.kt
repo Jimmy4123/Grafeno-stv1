@@ -133,6 +133,20 @@ import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalArcticTheme
 import kotlinx.coroutines.launch
 
+enum class ProfileTabTarget {
+    MY_PROFILE,
+    STORE,
+    INVENTORY,
+    COMMUNITY,
+}
+
+data class ProfileNavigationRequest(
+    val requestId: Long,
+    val targetTab: ProfileTabTarget,
+    val storeCategory: StoreCategory? = null,
+    val highlightItemId: String? = null,
+)
+
 private enum class ProfileHubTab(val labelRes: Int) {
     MY_PROFILE(R.string.profile_tab_me),
     STORE(R.string.profile_tab_store),
@@ -149,6 +163,10 @@ fun ProfileHubScreen(
     onOpenStats: () -> Unit = {},
     onOpenEconomyHub: (com.example.ui.screens.economy.EconomyTab) -> Unit = {},
     onEventCtaClick: ((GlobalEventAnnouncement) -> Unit)? = null,
+    onOpenAllEvents: (() -> Unit)? = null,
+    seenEventIds: Set<String> = emptySet(),
+    navigationRequest: ProfileNavigationRequest? = null,
+    onNavigationRequestConsumed: (Long) -> Unit = {},
     contentBottomPadding: Dp,
     contentStartPadding: Dp = 0.dp,
     scrollToTopSignal: Int = 0,
@@ -181,6 +199,7 @@ fun ProfileHubScreen(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var selectedStoreCategory by remember { mutableStateOf(StoreCategory.ALL) }
+    var highlightedStoreItemId by remember { mutableStateOf<String?>(null) }
     val storeVideoSlots = remember { mutableStateListOf<String>() }
     var selectedLibraryStatus by remember { mutableStateOf<WatchStatus?>(null) }
 
@@ -195,11 +214,14 @@ fun ProfileHubScreen(
     val isBannerAudioMuted = isBannerAudioMutedState ?: true
 
     val handleEventCtaLocally: (GlobalEventAnnouncement) -> Unit = { event ->
-        when (event.ctaType) {
-            EventCtaType.STORE -> selectedTab = ProfileHubTab.STORE.ordinal
-            EventCtaType.PROFILE -> selectedTab = ProfileHubTab.MY_PROFILE.ordinal
-            EventCtaType.ANIME, EventCtaType.EXTERNAL_URL -> onEventCtaClick?.invoke(event)
-            EventCtaType.NONE -> Unit
+        if (onEventCtaClick != null) {
+            onEventCtaClick(event)
+        } else {
+            when (event.ctaType) {
+                EventCtaType.STORE -> selectedTab = ProfileHubTab.STORE.ordinal
+                EventCtaType.PROFILE -> selectedTab = ProfileHubTab.MY_PROFILE.ordinal
+                else -> Unit
+            }
         }
     }
 
@@ -235,6 +257,47 @@ fun ProfileHubScreen(
     val communityListState = rememberLazyListState()
 
     val activeHubTab = ProfileHubTab.entries[selectedTab]
+
+    LaunchedEffect(navigationRequest?.requestId) {
+        val req = navigationRequest ?: return@LaunchedEffect
+        selectedTab = when (req.targetTab) {
+            ProfileTabTarget.MY_PROFILE -> ProfileHubTab.MY_PROFILE.ordinal
+            ProfileTabTarget.STORE -> ProfileHubTab.STORE.ordinal
+            ProfileTabTarget.INVENTORY -> ProfileHubTab.INVENTORY.ordinal
+            ProfileTabTarget.COMMUNITY -> ProfileHubTab.COMMUNITY.ordinal
+        }
+        if (req.targetTab == ProfileTabTarget.STORE) {
+            if (req.storeCategory != null) {
+                selectedStoreCategory = req.storeCategory
+            } else if (!req.highlightItemId.isNullOrBlank()) {
+                val matched = storeCatalog.firstOrNull { it.itemId == req.highlightItemId }
+                selectedStoreCategory = matched?.category ?: StoreCategory.ALL
+            }
+            highlightedStoreItemId = req.highlightItemId?.takeIf { it.isNotBlank() }
+        }
+        onNavigationRequestConsumed(req.requestId)
+    }
+
+    LaunchedEffect(highlightedStoreItemId, selectedStoreCategory, storeCatalog, activeHubTab) {
+        val targetId = highlightedStoreItemId ?: return@LaunchedEffect
+        if (activeHubTab != ProfileHubTab.STORE) return@LaunchedEffect
+        val visibleItems = storeCatalog
+            .filter { it.active && it.category != StoreCategory.EFFECT }
+            .filter { selectedStoreCategory == StoreCategory.ALL || it.category == selectedStoreCategory }
+            .sortedWith(compareByDescending<StoreCosmeticItem> { it.featured }.thenBy { it.pricePoints })
+        val itemIdx = visibleItems.indexOfFirst { it.itemId == targetId }
+        if (itemIdx >= 0) {
+            val rowIdx = itemIdx / 2
+            val headerOffset = (if (activeGlobalEvents.isNotEmpty()) 1 else 0) +
+                (if (pendingGiftBannerGrant != null) 1 else 0) +
+                (if (storeBlocked) 1 else 0) + 1
+            storeListState.animateScrollToItem((headerOffset + rowIdx).coerceAtLeast(0))
+        }
+        delay(3_600L)
+        if (highlightedStoreItemId == targetId) {
+            highlightedStoreItemId = null
+        }
+    }
     LaunchedEffect(scrollToTopSignal) {
         if (scrollToTopSignal > 0) {
             when (activeHubTab) {
@@ -510,6 +573,8 @@ fun ProfileHubScreen(
                                         isSignedIn = !viewModel.isGuest,
                                         location = com.example.domain.model.EventDisplayLocation.PROFILE,
                                         onEventCtaClick = handleEventCtaLocally,
+                                        onOpenAllEvents = onOpenAllEvents,
+                                        seenEventIds = seenEventIds,
                                         modifier = Modifier.padding(horizontal = 16.dp),
                                     )
                                 }
@@ -817,6 +882,8 @@ fun ProfileHubScreen(
                                 isSignedIn = !viewModel.isGuest,
                                 location = com.example.domain.model.EventDisplayLocation.STORE,
                                 onEventCtaClick = handleEventCtaLocally,
+                                onOpenAllEvents = onOpenAllEvents,
+                                seenEventIds = seenEventIds,
                             )
                         }
                     }
@@ -939,6 +1006,7 @@ fun ProfileHubScreen(
                         isItemOwned = { item -> viewModel.isItemOwned(item, walletState) },
                         isItemEquipped = { item -> viewModel.isItemEquipped(item, ownProfile) },
                         activeVideoSlots = storeVideoSlots,
+                        highlightedItemId = highlightedStoreItemId,
                     )
                 }
 

@@ -68,6 +68,7 @@ class ServerPrewarmEngine(
     )
 
     private class ActivePrewarm(
+        val baseUrl: String,
         val latestSnapshot: AtomicReference<List<PreparedServerEntry>>,
         val updates: MutableSharedFlow<List<PreparedServerEntry>>,
         val deferred: Deferred<List<PreparedServerEntry>>,
@@ -206,6 +207,10 @@ class ServerPrewarmEngine(
         val key = PreparedAudioKey(slug, episodeNumber, audio, providerId, canonicalEpisodeUrl)
         val cached = preparedCache[key] ?: return null
         if (System.currentTimeMillis() - cached.cachedAt > cacheTtlMs) {
+            preparedCache.remove(key, cached)
+            return null
+        }
+        if (cached.entries.any { it.healthState == ServerHealthState.PROBING }) {
             preparedCache.remove(key, cached)
             return null
         }
@@ -408,8 +413,10 @@ class ServerPrewarmEngine(
                 }
 
                 val finalRanked = ServerPriority.sortPreparedEntries(workingList, preferredServer)
-                preparedCache[key] = CachedPreparedList(finalRanked, System.currentTimeMillis())
-                trimPreparedCache()
+                if (finalRanked.none { it.healthState == ServerHealthState.PROBING }) {
+                    preparedCache[key] = CachedPreparedList(finalRanked, System.currentTimeMillis())
+                    trimPreparedCache()
+                }
                 snapshotRef.set(finalRanked)
                 updates.tryEmit(finalRanked)
                 finalRanked
@@ -420,7 +427,7 @@ class ServerPrewarmEngine(
             }
         }
 
-        val holder = ActivePrewarm(snapshotRef, updates, deferred)
+        val holder = ActivePrewarm(baseUrl, snapshotRef, updates, deferred)
         holderRef.set(holder)
         if (!deferred.isCompleted) {
             inFlightPrepared[key] = holder
@@ -548,13 +555,41 @@ class ServerPrewarmEngine(
                 key.providerId == providerId
             if (!matchesActive || cancelActiveEpisodeRemaining) {
                 val snapshot = active.latestSnapshot.get()
-                if (cancelActiveEpisodeRemaining && snapshot.any { it.isPlayable }) {
-                    // Preserve playable entries discovered so far without losing fallback options.
-                    preparedCache.putIfAbsent(key, CachedPreparedList(snapshot, System.currentTimeMillis()))
-                    trimPreparedCache()
+                if (cancelActiveEpisodeRemaining && snapshot.isNotEmpty()) {
+                    // Emit finalized non-PROBING snapshot for UI without caching partial lists.
+                    val finalized = finalizeProbingEntries(snapshot, active.baseUrl)
+                    active.latestSnapshot.set(finalized)
+                    active.updates.tryEmit(finalized)
                 }
+                preparedCache.remove(key)
                 active.deferred.cancel()
                 preparedIter.remove()
+            }
+        }
+    }
+
+    private fun finalizeProbingEntries(
+        entries: List<PreparedServerEntry>,
+        baseUrl: String,
+    ): List<PreparedServerEntry> {
+        val cleanBase = baseUrl.trimEnd('/')
+        return entries.map { entry ->
+            if (entry.healthState != ServerHealthState.PROBING) {
+                entry
+            } else {
+                PreparedServerEntry(
+                    source = entry.source,
+                    playback = ResolvedPlayback.WebEmbed(
+                        embedUrl = entry.source.url,
+                        headers = if (cleanBase.isNotEmpty()) mapOf("Referer" to "$cleanBase/") else emptyMap(),
+                        source = entry.source,
+                    ),
+                    healthState = ServerHealthState.EMBED_READY,
+                    statusCode = null,
+                    latencyMs = null,
+                    healthScore = entry.healthScore * 0.75f,
+                    diagnosticNote = "Iframe listo (sondeo cancelado)",
+                )
             }
         }
     }

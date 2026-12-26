@@ -212,6 +212,42 @@ class FirestoreSyncRepository(
         )
     }
 
+    fun observeSyncTombstoneChanges(userId: String): Flow<RemoteCollectionDelta<SyncTombstoneDoc>> = flow {
+        require(userId.isNotBlank()) { "userId must not be blank" }
+        val colRef = db.collection("users").document(userId).collection("sync_tombstones")
+        var isInitial = true
+        emitAll(
+            colRef.snapshots()
+                .map { snapshot ->
+                    val upserts = mutableListOf<SyncTombstoneDoc>()
+                    val removed = mutableListOf<String>()
+                    snapshot.documentChanges.forEach { change ->
+                        val doc = change.document.toObject(
+                            SyncTombstoneDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                        )
+                        val key = com.example.data.local.SyncTombstoneEntity.keyFor(doc.entityType, doc.entityKey)
+                        if (change.type == DocumentChange.Type.REMOVED) {
+                            if (doc.entityType.isNotBlank() && doc.entityKey.isNotBlank()) removed.add(key)
+                        } else if (doc.entityType.isNotBlank() && doc.entityKey.isNotBlank()) {
+                            upserts.add(doc)
+                        }
+                    }
+                    val delta = RemoteCollectionDelta(
+                        isInitialSnapshot = isInitial,
+                        upserts = upserts,
+                        removedKeys = removed,
+                        totalSize = snapshot.size(),
+                    )
+                    isInitial = false
+                    delta
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.LIST, colRef.path, userId)
+                },
+        )
+    }
+
     private fun handleFlowError(
         error: Throwable,
         operationType: OperationType,
@@ -288,6 +324,22 @@ class FirestoreSyncRepository(
             check(uid == userId) { "Signed-in user changed; refusing cross-user list." }
             val snap = db.collection("users").document(userId).collection("playback_sessions").get().await()
             val docs = snap.toObjects(PlaybackSessionDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            Result.success(docs)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getSyncTombstonesList(userId: String): Result<List<SyncTombstoneDoc>> {
+        val path = "users/$userId/sync_tombstones"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user changed; refusing cross-user list." }
+            val snap = db.collection("users").document(userId).collection("sync_tombstones").get().await()
+            val docs = snap.toObjects(SyncTombstoneDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             Result.success(docs)
         } catch (e: CancellationException) {
             throw e
@@ -486,6 +538,76 @@ class FirestoreSyncRepository(
         }
     }
 
+    suspend fun upsertSyncTombstone(entity: com.example.data.local.SyncTombstoneEntity): Result<Unit> {
+        val docId = SyncTombstoneDoc.deterministicDocId(entity.entityType, entity.entityKey)
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/sync_tombstones/$docId"
+        return try {
+            val uid = requireUserId()
+            require(entity.entityType.isNotBlank() && entity.entityKey.isNotBlank()) {
+                "Sync tombstone type and key must not be blank"
+            }
+            val docRef = db.collection("users").document(uid).collection("sync_tombstones").document(docId)
+            docPath = docRef.path
+            val model = SyncTombstoneDoc.fromRoomEntity(entity, uid)
+            val snap = docRef.get().await()
+            if (snap.exists()) {
+                val existingDeletedAt = snap.getLong("deletedAtMs") ?: 0L
+                if (model.deletedAtMs >= existingDeletedAt) {
+                    docRef.update(model.toUpdateMap()).await()
+                }
+            } else {
+                docRef.set(model.toCreateMap(uid)).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSyncTombstone(entityType: String, entityKey: String): Result<Unit> {
+        val docId = SyncTombstoneDoc.deterministicDocId(entityType, entityKey)
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/sync_tombstones/$docId"
+        return try {
+            val uid = requireUserId()
+            require(entityType.isNotBlank() && entityKey.isNotBlank()) {
+                "Sync tombstone type and key must not be blank"
+            }
+            val docRef = db.collection("users").document(uid).collection("sync_tombstones").document(docId)
+            docPath = docRef.path
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSyncTombstonesOlderThan(cutoffMs: Long): Result<Unit> {
+        var colPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/sync_tombstones"
+        return try {
+            val uid = requireUserId()
+            val colRef = db.collection("users").document(uid).collection("sync_tombstones")
+            colPath = colRef.path
+            val staleDocs = colRef.whereLessThan("deletedAtMs", cutoffMs).limit(400).get().await().documents
+            if (staleDocs.isNotEmpty()) {
+                val batch = db.batch()
+                staleDocs.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, colPath)
+            Result.failure(e)
+        }
+    }
+
     /**
      * Removes client-deletable account data and verifies each cleanup before returning success.
      * Firestore rules require protected user documents to be deleted atomically with users/{uid}.
@@ -504,7 +626,7 @@ class FirestoreSyncRepository(
             validateClientDeletableReferences(uid)
 
             // Delete collections that can be safely removed by their owner and verify every pass.
-            for (subCol in listOf("saved_anime", "watch_history", "playback_sessions")) {
+            for (subCol in listOf("saved_anime", "watch_history", "playback_sessions", "sync_tombstones")) {
                 currentPath = "users/$uid/$subCol"
                 deleteQueryAndVerify(currentPath, userDocRef.collection(subCol))
             }
@@ -861,7 +983,8 @@ class FirestoreSyncRepository(
         check(currentUser.uid == uid) {
             "La identidad autenticada cambió durante la eliminación de la cuenta."
         }
-        check(!AdminAccessPolicy.isDeveloperAdmin(currentUser.email, currentUser.isEmailVerified)) {
+        val tokenResult = currentUser.getIdToken(true).await()
+        check(!AdminAccessPolicy.hasSuperAdminClaim(tokenResult.claims)) {
             "La cuenta de superadministrador requiere una eliminación coordinada por otro administrador."
         }
 

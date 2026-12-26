@@ -115,6 +115,8 @@ fun HomeScreen(
     activeGlobalEvents: List<GlobalEventAnnouncement> = emptyList(),
     isSignedIn: Boolean = true,
     onEventCtaClick: ((GlobalEventAnnouncement) -> Unit)? = null,
+    onOpenAllEvents: (() -> Unit)? = null,
+    seenEventIds: Set<String> = emptySet(),
     onOpenProfile: (() -> Unit)? = null,
     contentStartPadding: Dp = 0.dp,
     scrollToTopSignal: Int = 0,
@@ -244,6 +246,8 @@ fun HomeScreen(
                                     isSignedIn = isSignedIn,
                                     location = com.example.domain.model.EventDisplayLocation.HOME,
                                     onEventCtaClick = onEventCtaClick,
+                                    onOpenAllEvents = onOpenAllEvents,
+                                    seenEventIds = seenEventIds,
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 )
                             }

@@ -118,3 +118,26 @@ data class ServerHealthEntity(
         return (successRatio * 0.82f + latencyBonus).coerceIn(0.05f, 1.0f)
     }
 }
+
+@Entity(
+    tableName = "sync_tombstones",
+    indices = [
+        Index(value = ["entityType"]),
+        Index(value = ["deletedAtMs"]),
+    ],
+)
+data class SyncTombstoneEntity(
+    @PrimaryKey val tombstoneKey: String,
+    val entityType: String,
+    val entityKey: String,
+    val deletedAtMs: Long,
+) {
+    companion object {
+        const val TYPE_SAVED_ANIME = "SAVED_ANIME"
+        const val TYPE_WATCH_HISTORY = "WATCH_HISTORY"
+
+        fun keyFor(entityType: String, entityKey: String): String =
+            "${entityType.trim()}__${entityKey.trim()}"
+    }
+}
+

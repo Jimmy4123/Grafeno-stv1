@@ -27,6 +27,7 @@ import com.example.domain.model.UserAdminGrant
 import com.example.domain.model.UserBanRecord
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -38,28 +39,60 @@ import com.google.firebase.firestore.snapshots
 import com.example.core.concurrency.AppDispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.tasks.await
 
+internal suspend fun isCurrentUserSuperAdmin(
+    user: FirebaseUser,
+    forceRefresh: Boolean = false,
+): Boolean {
+    return try {
+        val tokenResult = user.getIdToken(forceRefresh).await()
+        AdminAccessPolicy.hasSuperAdminClaim(tokenResult.claims)
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (e: Exception) {
+        Log.w("AdminAccess", "Failed to read ID token claims for ${user.uid}: ${e.message}")
+        false
+    }
+}
+
+internal fun requireActorLabel(access: AdminAccessState, auth: FirebaseAuth): String {
+    val user = auth.currentUser
+        ?: throw IllegalStateException("Inicia sesión con una cuenta autorizada.")
+    val label = AdminAccessPolicy.resolveActorLabel(
+        email = access.actorEmail.ifBlank { user.email },
+        uid = user.uid,
+    )
+    check(label.isNotBlank()) { "No se pudo identificar al actor autenticado." }
+    return label
+}
+
 internal suspend fun resolveAdminAccessState(
     db: FirebaseFirestore,
     auth: FirebaseAuth,
+    forceRefresh: Boolean = false,
 ): AdminAccessState {
     val user = auth.currentUser ?: return AdminAccessState()
-    val email = user.email.orEmpty()
-    val isSuper = AdminAccessPolicy.isDeveloperAdmin(email, user.isEmailVerified)
+    val actorLabel = AdminAccessPolicy.resolveActorLabel(user.email, user.uid)
+    val isSuper = isCurrentUserSuperAdmin(user, forceRefresh = forceRefresh)
     if (isSuper) {
         return AdminAccessState(
             isSuperAdmin = true,
             delegatedRole = null,
-            actorEmail = email,
+            actorEmail = actorLabel,
         )
     }
     val roleSnap = try {
@@ -81,7 +114,7 @@ internal suspend fun resolveAdminAccessState(
     return AdminAccessState(
         isSuperAdmin = false,
         delegatedRole = role,
-        actorEmail = email.ifBlank { user.uid },
+        actorEmail = actorLabel,
     )
 }
 
@@ -99,7 +132,7 @@ internal suspend fun writeAdminAuditLog(
     val entry = AdminAuditLogDoc(
         logId = docId,
         actorUid = user.uid,
-        actorEmail = user.email.orEmpty().ifBlank { user.uid },
+        actorEmail = AdminAccessPolicy.resolveActorLabel(user.email, user.uid),
         action = action.take(40),
         targetId = targetId.take(128),
         summary = summary.take(240),
@@ -171,39 +204,66 @@ class AdminControlRepository(
         return state
     }
 
-    fun observeOwnAdminAccessState(userId: String): Flow<AdminAccessState> = flow {
-        val currentUser = auth.currentUser
-        if (userId.isBlank() || userId == "guest" || currentUser == null) {
-            emit(AdminAccessState())
-            return@flow
+    suspend fun refreshAdminAccessClaims(): Result<Boolean> {
+        val user = auth.currentUser ?: return Result.success(false)
+        return try {
+            val tokenResult = user.getIdToken(true).await()
+            Result.success(AdminAccessPolicy.hasSuperAdminClaim(tokenResult.claims))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
         }
-        val email = currentUser.email.orEmpty()
-        if (AdminAccessPolicy.isDeveloperAdmin(email, currentUser.isEmailVerified)) {
-            emit(AdminAccessState(isSuperAdmin = true, actorEmail = email))
-            return@flow
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeOwnAdminAccessState(userId: String): Flow<AdminAccessState> {
+        if (userId.isBlank() || userId == "guest") {
+            return flowOf(AdminAccessState())
         }
-        val docRef = db.collection("admin_roles").document(sanitizeFirestoreDocId(userId))
-        emitAll(
-            docRef.snapshots()
-                .map { snap ->
-                    val role = if (snap.exists()) {
-                        snap.toObject(
-                            AdminRoleDoc::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                        )?.toDomain()
-                    } else {
-                        null
-                    }
-                    AdminAccessState(
-                        isSuperAdmin = false,
-                        delegatedRole = role,
-                        actorEmail = email.ifBlank { userId },
-                    )
+        val tokenTrigger: Flow<FirebaseUser?> = callbackFlow {
+            trySend(auth.currentUser)
+            val listener = FirebaseAuth.IdTokenListener { firebaseAuth ->
+                trySend(firebaseAuth.currentUser)
+            }
+            auth.addIdTokenListener(listener)
+            awaitClose { auth.removeIdTokenListener(listener) }
+        }
+        return tokenTrigger.flatMapLatest { currentUser ->
+            if (currentUser == null || currentUser.uid != userId) {
+                return@flatMapLatest flowOf(AdminAccessState())
+            }
+            flow {
+                val actorLabel = AdminAccessPolicy.resolveActorLabel(currentUser.email, currentUser.uid)
+                val isSuper = isCurrentUserSuperAdmin(currentUser, forceRefresh = false)
+                if (isSuper) {
+                    emit(AdminAccessState(isSuperAdmin = true, actorEmail = actorLabel))
+                    return@flow
                 }
-                .catch {
-                    emit(AdminAccessState(isSuperAdmin = false, delegatedRole = null, actorEmail = email))
-                },
-        )
+                val docRef = db.collection("admin_roles").document(sanitizeFirestoreDocId(userId))
+                emitAll(
+                    docRef.snapshots()
+                        .map { snap ->
+                            val role = if (snap.exists()) {
+                                snap.toObject(
+                                    AdminRoleDoc::class.java,
+                                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                                )?.toDomain()
+                            } else {
+                                null
+                            }
+                            AdminAccessState(
+                                isSuperAdmin = false,
+                                delegatedRole = role,
+                                actorEmail = actorLabel,
+                            )
+                        }
+                        .catch {
+                            emit(AdminAccessState(isSuperAdmin = false, delegatedRole = null, actorEmail = actorLabel))
+                        },
+                )
+            }
+        }
     }
 
     fun observeStoreCatalogConfig(): Flow<CommunityLoadState<StoreCatalogConfig>> = flow {
@@ -266,7 +326,7 @@ class AdminControlRepository(
             val access = requireCapability("No tienes permiso para modificar parámetros de economía.") {
                 it.canManageEconomy
             }
-            val actor = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
+            val actor = requireActorLabel(access, auth)
             val snap = docRef.get().await()
             val doc = EconomyConfigDoc.fromDomain(config, actor)
             if (snap.exists()) {
@@ -471,7 +531,7 @@ class AdminControlRepository(
                 return Result.failure(IllegalArgumentException("No puedes modificar los permisos del Super Admin."))
             }
             val snap = docRef.get().await()
-            val granter = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
+            val granter = requireActorLabel(access, auth)
             val normalizedLevel = StaffRoleLevel.normalizeDelegated(role.roleLevel)
             val doc = AdminRoleDoc.fromDomain(role.copy(userId = uid, roleLevel = normalizedLevel), granter)
             if (snap.exists()) {
@@ -516,7 +576,7 @@ class AdminControlRepository(
         var path = "store_cosmetics/$docId"
         return try {
             val access = requireCapability("Sin permisos para editar el catálogo.") { it.canManageCatalog }
-            val adminEmail = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
+            val adminEmail = requireActorLabel(access, auth)
             val itemRef = db.collection("store_cosmetics").document(docId)
             if (itemRef.get().await().exists()) {
                 itemRef.delete().await()
@@ -552,7 +612,7 @@ class AdminControlRepository(
         val cfgRef = db.collection("store_config").document(StoreCatalogConfig.CONFIG_DOC_ID)
         return try {
             val access = requireCapability("Sin permisos para restaurar artículos.") { it.canManageCatalog }
-            val adminEmail = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
+            val adminEmail = requireActorLabel(access, auth)
             val snap = cfgRef.get().await()
             if (!snap.exists()) return Result.success(Unit)
             val currentDeleted = snap.toObject(StoreCatalogConfigDoc::class.java)?.deletedItemIds.orEmpty()
@@ -583,7 +643,7 @@ class AdminControlRepository(
         if (items.isEmpty()) return Result.success(0)
         return try {
             val access = requireCapability("Sin permisos para publicar en lote.") { it.canManageCatalog }
-            val adminEmail = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
+            val adminEmail = requireActorLabel(access, auth)
             val batch = db.batch()
             items.take(15).forEach { item ->
                 val rawId = item.itemId.ifBlank {
@@ -612,7 +672,7 @@ class AdminControlRepository(
         val path = "global_events/$docId"
         return try {
             val access = requireCapability("Sin permisos para gestionar eventos.") { it.canManageEvents }
-            val adminEmail = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
+            val adminEmail = requireActorLabel(access, auth)
             require(event.title.trim().length >= 2) { "El título del evento debe tener al menos 2 caracteres." }
             require(event.message.trim().isNotEmpty()) { "Escribe un mensaje para el evento." }
             val safeCtaTarget = when (event.ctaType) {
@@ -620,7 +680,7 @@ class AdminControlRepository(
                     ?: throw IllegalArgumentException("El enlace CTA debe ser una URL pública https:// válida.")
                 EventCtaType.ANIME -> UrlSecurity.sanitizeSlug(event.ctaTarget)
                     ?: throw IllegalArgumentException("Indica un slug de anime válido.")
-                else -> event.ctaTarget.trim().take(160)
+                else -> event.ctaTarget.trim().take(400)
             }
             val safeGithubUrl = if (event.githubUrl.isNotBlank()) {
                 UrlSecurity.validatePublicHttpsUrl(event.githubUrl)
@@ -664,7 +724,7 @@ class AdminControlRepository(
         if (events.isEmpty()) return Result.success(0)
         return try {
             val access = requireCapability("Sin permisos para publicar eventos en lote.") { it.canManageEvents }
-            val adminEmail = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
+            val adminEmail = requireActorLabel(access, auth)
             val batch = db.batch()
             events.take(10).forEachIndexed { idx, event ->
                 val rawId = event.eventId.ifBlank { "evt_${System.currentTimeMillis()}_$idx" }
@@ -1029,7 +1089,7 @@ class AdminControlRepository(
         val grantRef = db.collection("admin_grants").document(uid)
         return try {
             val access = requireCapability("Sin permisos para moderar cuentas.") { it.canModerateUsers }
-            val adminEmail = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
+            val adminEmail = requireActorLabel(access, auth)
 
             verifyHierarchy(access, uid, "sancionar o levantar restricciones a")
 

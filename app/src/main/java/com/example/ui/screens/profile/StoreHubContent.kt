@@ -118,6 +118,7 @@ fun LazyListScope.storeCatalogHubItems(
     isItemOwned: (StoreCosmeticItem) -> Boolean,
     isItemEquipped: (StoreCosmeticItem) -> Boolean,
     activeVideoSlots: SnapshotStateList<String>? = null,
+    highlightedItemId: String? = null,
 ) {
     item(key = "store_category_chips") {
         Row(
@@ -204,6 +205,7 @@ fun LazyListScope.storeCatalogHubItems(
                             }
                         },
                         activeVideoSlots = activeVideoSlots,
+                        highlighted = !highlightedItemId.isNullOrBlank() && item.itemId == highlightedItemId,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -259,6 +261,7 @@ private fun StoreCatalogGridCard(
     storeBlocked: Boolean = false,
     onAction: () -> Unit,
     activeVideoSlots: SnapshotStateList<String>? = null,
+    highlighted: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val presetTheme = LocalArcticTheme.current
@@ -268,10 +271,10 @@ private fun StoreCatalogGridCard(
     GlassCard(
         modifier = modifier.testTag("store_item_${item.itemId}"),
         shape = RoundedCornerShape(20.dp),
-        borderColor = if (equipped) {
-            presetTheme.primaryAccent.copy(alpha = 0.75f)
-        } else {
-            presetTheme.glassBorder
+        borderColor = when {
+            highlighted -> KoriPalette.BadgeAmber
+            equipped -> presetTheme.primaryAccent.copy(alpha = 0.75f)
+            else -> presetTheme.glassBorder
         },
         contentPadding = PaddingValues(10.dp),
     ) {

@@ -12,8 +12,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ServerHealthEntity::class,
         PlaybackSessionEntity::class,
         SearchHistoryEntity::class,
+        SyncTombstoneEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class KoriDatabase : RoomDatabase() {
@@ -91,6 +92,23 @@ abstract class KoriDatabase : RoomDatabase() {
                     """.trimIndent(),
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_search_history_searchedAt ON search_history(searchedAt)")
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_tombstones (
+                        tombstoneKey TEXT NOT NULL PRIMARY KEY,
+                        entityType TEXT NOT NULL,
+                        entityKey TEXT NOT NULL,
+                        deletedAtMs INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_sync_tombstones_entityType ON sync_tombstones(entityType)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_sync_tombstones_deletedAtMs ON sync_tombstones(deletedAtMs)")
             }
         }
     }

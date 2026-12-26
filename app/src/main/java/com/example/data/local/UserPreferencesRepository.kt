@@ -58,8 +58,10 @@ class UserPreferencesRepository(private val context: Context) {
         fun presetsKey(scopeKey: String) = stringPreferencesKey("local_presets_json_$scopeKey")
         fun walletKey(scopeKey: String) = stringPreferencesKey("local_wallet_json_$scopeKey")
         fun pointClaimsKey(scopeKey: String) = stringPreferencesKey("point_claims_json_$scopeKey")
+        fun pendingPointDeltasKey(scopeKey: String) = stringPreferencesKey("pending_point_deltas_json_$scopeKey")
         fun giftBannerAckKey(scopeKey: String) = stringPreferencesKey("gift_banner_ack_json_$scopeKey")
         fun seenNotificationIdsKey(scopeKey: String) = stringPreferencesKey("seen_notif_ids_$scopeKey")
+        fun seenEventIdsKey(scopeKey: String) = stringPreferencesKey("seen_event_ids_$scopeKey")
         val ECONOMY_SHOW_BALANCE_PUBLICLY = booleanPreferencesKey("economy_show_balance_publicly")
         val ECONOMY_NOTIFY_GIFT_RECEIVED = booleanPreferencesKey("economy_notify_gift_received")
         val ECONOMY_NOTIFY_AUCTION_OUTBID = booleanPreferencesKey("economy_notify_auction_outbid")
@@ -71,7 +73,8 @@ class UserPreferencesRepository(private val context: Context) {
         name.startsWith("local_profile_json") ||
             name.startsWith("local_presets_json") ||
             name.startsWith("local_wallet_json") ||
-            name.startsWith("point_claims_json")
+            name.startsWith("point_claims_json") ||
+            name.startsWith("pending_point_deltas_json")
 
     /**
      * One-time idempotent migration moving heavy profile/media/wallet JSON entries out of
@@ -208,6 +211,34 @@ class UserPreferencesRepository(private val context: Context) {
             current.add(cleanId)
             val bounded = current.takeLast(120)
             prefs[key] = bounded.joinToString(",")
+        }
+    }
+
+    fun seenEventIdsFlowFor(userIdOrGuest: String?): Flow<Set<String>> {
+        val scope = scopeKeyFor(userIdOrGuest)
+        val key = Keys.seenEventIdsKey(scope)
+        return context.settingsDataStore.data.map { prefs ->
+            val raw = prefs[key].orEmpty()
+            if (raw.isBlank()) emptySet() else raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        }
+    }
+
+    suspend fun markEventIdsSeenFor(userIdOrGuest: String?, eventIds: Collection<String>) {
+        val cleanIds = eventIds.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanIds.isEmpty()) return
+        val scope = scopeKeyFor(userIdOrGuest)
+        val key = Keys.seenEventIdsKey(scope)
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[key].orEmpty()
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toMutableList()
+            cleanIds.forEach { id ->
+                current.remove(id)
+                current.add(id)
+            }
+            prefs[key] = current.takeLast(150).joinToString(",")
         }
     }
 
@@ -353,6 +384,59 @@ class UserPreferencesRepository(private val context: Context) {
         return result
     }
 
+    suspend fun getPendingPointDeltasFor(
+        userIdOrGuest: String?,
+    ): List<com.example.domain.model.PendingPointClaimDelta> {
+        ensureProfileStoreMigrated()
+        val scope = scopeKeyFor(userIdOrGuest)
+        val raw = context.profileDataStore.data.first()[Keys.pendingPointDeltasKey(scope)]
+        return if (raw.isNullOrBlank()) emptyList() else decodePendingPointDeltasJson(raw)
+    }
+
+    suspend fun appendPendingPointDeltasFor(
+        userIdOrGuest: String?,
+        deltas: List<com.example.domain.model.PendingPointClaimDelta>,
+    ) {
+        if (deltas.isEmpty()) return
+        ensureProfileStoreMigrated()
+        val scope = scopeKeyFor(userIdOrGuest)
+        context.profileDataStore.edit { prefs ->
+            val current = prefs[Keys.pendingPointDeltasKey(scope)]
+                ?.takeIf { it.isNotBlank() }
+                ?.let(::decodePendingPointDeltasJson)
+                .orEmpty()
+            val merged = LinkedHashMap<String, com.example.domain.model.PendingPointClaimDelta>()
+            current.forEach { merged[it.compositeId] = it }
+            deltas.forEach { delta ->
+                if (delta.claimKey.isNotBlank() && delta.points >= 0) {
+                    merged.putIfAbsent(delta.compositeId, delta)
+                }
+            }
+            val bounded = merged.values.toList().takeLast(5000)
+            prefs[Keys.pendingPointDeltasKey(scope)] = encodePendingPointDeltasJson(bounded)
+        }
+    }
+
+    suspend fun clearAcknowledgedPendingPointDeltasFor(
+        userIdOrGuest: String?,
+        acknowledgedIds: Set<String>,
+    ) {
+        if (acknowledgedIds.isEmpty()) return
+        ensureProfileStoreMigrated()
+        val scope = scopeKeyFor(userIdOrGuest)
+        context.profileDataStore.edit { prefs ->
+            val raw = prefs[Keys.pendingPointDeltasKey(scope)]
+            if (raw.isNullOrBlank()) return@edit
+            val remaining = decodePendingPointDeltasJson(raw)
+                .filterNot { it.compositeId in acknowledgedIds }
+            if (remaining.isEmpty()) {
+                prefs.remove(Keys.pendingPointDeltasKey(scope))
+            } else {
+                prefs[Keys.pendingPointDeltasKey(scope)] = encodePendingPointDeltasJson(remaining)
+            }
+        }
+    }
+
     suspend fun clearUserScope(userIdOrGuest: String?) {
         ensureProfileStoreMigrated()
         val scope = scopeKeyFor(userIdOrGuest)
@@ -361,6 +445,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs.remove(Keys.presetsKey(scope))
             prefs.remove(Keys.walletKey(scope))
             prefs.remove(Keys.pointClaimsKey(scope))
+            prefs.remove(Keys.pendingPointDeltasKey(scope))
             prefs.remove(Keys.LEGACY_LOCAL_PROFILE_JSON)
             prefs.remove(Keys.LEGACY_LOCAL_PRESETS_JSON)
             prefs.remove(Keys.LEGACY_LOCAL_WALLET_JSON)
@@ -378,6 +463,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs.remove(Keys.presetsKey(scope))
             prefs.remove(Keys.walletKey(scope))
             prefs.remove(Keys.pointClaimsKey(scope))
+            prefs.remove(Keys.pendingPointDeltasKey(scope))
             prefs.remove(Keys.LEGACY_LOCAL_PROFILE_JSON)
             prefs.remove(Keys.LEGACY_LOCAL_PRESETS_JSON)
             prefs.remove(Keys.LEGACY_LOCAL_WALLET_JSON)
@@ -385,6 +471,7 @@ class UserPreferencesRepository(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             prefs.remove(Keys.giftBannerAckKey(scope))
             prefs.remove(Keys.seenNotificationIdsKey(scope))
+            prefs.remove(Keys.seenEventIdsKey(scope))
             val uid = userIdOrGuest?.trim().orEmpty()
             if (uid.isNotBlank() && uid != "guest") {
                 if (prefs[Keys.LAST_SYNCED_UID] == uid) prefs.remove(Keys.LAST_SYNCED_UID)
@@ -427,6 +514,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs.remove(Keys.walletKey("guest"))
             prefs.remove(Keys.presetsKey("guest"))
             prefs.remove(Keys.pointClaimsKey("guest"))
+            prefs.remove(Keys.pendingPointDeltasKey("guest"))
             prefs.remove(Keys.LEGACY_LOCAL_PROFILE_JSON)
             prefs.remove(Keys.LEGACY_LOCAL_PRESETS_JSON)
             prefs.remove(Keys.LEGACY_LOCAL_WALLET_JSON)
@@ -766,6 +854,48 @@ class UserPreferencesRepository(private val context: Context) {
                 updatedAtMs = obj.optLong("updatedAtMs", 0L),
             )
         }.getOrElse { com.example.domain.model.PointClaimsState() }
+
+    private fun encodePendingPointDeltasJson(
+        deltas: List<com.example.domain.model.PendingPointClaimDelta>,
+    ): String {
+        val arr = org.json.JSONArray()
+        deltas.forEach { d ->
+            arr.put(
+                org.json.JSONObject().apply {
+                    put("kind", d.kind)
+                    put("claimKey", d.claimKey)
+                    put("points", d.points.coerceAtLeast(0))
+                    put("dateKey", d.dateKey)
+                    put("createdAtMs", d.createdAtMs.coerceAtLeast(0L))
+                },
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodePendingPointDeltasJson(
+        raw: String,
+    ): List<com.example.domain.model.PendingPointClaimDelta> =
+        runCatching {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val kind = obj.optString("kind", "").trim()
+                    val claimKey = obj.optString("claimKey", "").trim()
+                    if (kind.isEmpty() || claimKey.isEmpty()) continue
+                    add(
+                        com.example.domain.model.PendingPointClaimDelta(
+                            kind = kind,
+                            claimKey = claimKey,
+                            points = obj.optInt("points", 0).coerceAtLeast(0),
+                            dateKey = obj.optString("dateKey", "").trim(),
+                            createdAtMs = obj.optLong("createdAtMs", 0L).coerceAtLeast(0L),
+                        ),
+                    )
+                }
+            }
+        }.getOrElse { emptyList() }
 
     private fun encodeGiftBannerAckJson(ack: com.example.domain.model.GiftBannerAck): String {
         val cleanItems = ack.giftedItemIds

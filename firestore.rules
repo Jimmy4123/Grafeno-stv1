@@ -40,10 +40,9 @@ service cloud.firestore {
 
     function isSuperAdmin() {
       return isSignedIn() &&
-             'email' in request.auth.token &&
-             request.auth.token.email is string &&
-             request.auth.token.email_verified == true &&
-             request.auth.token.email.lower() == 'saoblood77@gmail.com';
+             'superAdmin' in request.auth.token &&
+             request.auth.token.superAdmin is bool &&
+             request.auth.token.superAdmin == true;
     }
 
     function isBanDocActive(banData) {
@@ -449,6 +448,17 @@ service cloud.firestore {
              data.playbackSpeed is number && data.playbackSpeed >= 0.25 && data.playbackSpeed <= 4.0 &&
              data.dayKey is int && data.dayKey >= 19700101 && data.dayKey <= 29991231 &&
              data.hourOfDay is int && data.hourOfDay >= 0 && data.hourOfDay <= 23 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: SyncTombstoneRecord
+    function isValidSyncTombstone(data, userId, docId) {
+      return data.userId is string && data.userId == userId &&
+             data.tombstoneKey is string && data.tombstoneKey == docId &&
+             data.entityType in ['SAVED_ANIME', 'WATCH_HISTORY'] &&
+             data.entityKey is string && data.entityKey.size() >= 1 && data.entityKey.size() <= 180 &&
+             data.deletedAtMs is int && data.deletedAtMs >= 0 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -1385,6 +1395,40 @@ service cloud.firestore {
                          ]);
 
         allow delete: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+      }
+
+      // Subcollection: /users/{userId}/sync_tombstones/{docId}
+      match /sync_tombstones/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) &&
+                         isValidId(docId) &&
+                         isOwner(userId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'tombstoneKey', 'entityType', 'entityKey',
+                           'deletedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'tombstoneKey', 'entityType', 'entityKey',
+                           'deletedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidSyncTombstone(incoming(), userId, docId);
+
+        allow update: if isValidId(userId) &&
+                         isValidId(docId) &&
+                         isOwner(userId) &&
+                         isValidSyncTombstone(incoming(), userId, docId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().tombstoneKey == existing().tombstoneKey &&
+                         incoming().entityType == existing().entityType &&
+                         incoming().entityKey == existing().entityKey &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'deletedAtMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isValidId(userId) && isValidId(docId) && isOwner(userId);
       }
 
       // Subcollection: /users/{userId}/store_wallet/{docId}

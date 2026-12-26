@@ -1,7 +1,6 @@
 package com.example.data.remote.firebase
 
 import androidx.annotation.Keep
-import com.example.domain.model.AdminAccessPolicy
 import com.example.domain.model.AdminAuditLogEntry
 import com.example.domain.model.AdminRoleRecord
 import com.example.domain.model.EconomyConfig
@@ -40,7 +39,7 @@ data class StoreCatalogConfigDoc(
     fun toCreateMap(adminEmail: String): Map<String, Any> = mapOf(
         "docId" to StoreCatalogConfig.CONFIG_DOC_ID,
         "deletedItemIds" to deletedItemIds.filter { it.isNotBlank() }.distinct().take(300),
-        "updatedBy" to adminEmail.take(128).ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL },
+        "updatedBy" to adminEmail.trim().take(128),
         "updatedAtMs" to System.currentTimeMillis(),
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp(),
@@ -48,7 +47,7 @@ data class StoreCatalogConfigDoc(
 
     fun toUpdateMap(adminEmail: String): Map<String, Any> = mapOf(
         "deletedItemIds" to deletedItemIds.filter { it.isNotBlank() }.distinct().take(300),
-        "updatedBy" to adminEmail.take(128).ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL },
+        "updatedBy" to adminEmail.trim().take(128),
         "updatedAtMs" to System.currentTimeMillis(),
         "updatedAt" to FieldValue.serverTimestamp(),
     )
@@ -79,7 +78,7 @@ data class GlobalEventAnnouncementDoc(
     val githubUrl: String = "",
     val secondaryCtaLabel: String = "MediaFire",
     val secondaryCtaUrl: String = "",
-    val createdBy: String = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
+    val createdBy: String = "",
     val updatedAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
@@ -147,7 +146,7 @@ data class GlobalEventAnnouncementDoc(
             "githubUrl" to githubUrl.trim().take(400),
             "secondaryCtaLabel" to secondaryCtaLabel.trim().ifBlank { "MediaFire" }.take(24),
             "secondaryCtaUrl" to secondaryCtaUrl.trim().take(400),
-            "createdBy" to adminEmail.take(128).ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL },
+            "createdBy" to adminEmail.trim().take(128),
             "updatedAtMs" to updatedAtMs.coerceAtLeast(System.currentTimeMillis()),
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp(),
@@ -213,7 +212,7 @@ data class GlobalEventAnnouncementDoc(
                 githubUrl = event.githubUrl.trim().take(400),
                 secondaryCtaLabel = event.secondaryCtaLabel.trim().ifBlank { "MediaFire" }.take(24),
                 secondaryCtaUrl = event.secondaryCtaUrl.trim().take(400),
-                createdBy = creator.take(128).ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL },
+                createdBy = creator.trim().take(128),
                 updatedAtMs = System.currentTimeMillis(),
             )
     }
@@ -227,7 +226,7 @@ data class UserAdminGrantDoc(
     val penaltyPoints: Long = 0L,
     val giftedItemIds: List<String> = emptyList(),
     val lastGiftNote: String = "",
-    val updatedBy: String = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
+    val updatedBy: String = "",
     val updatedAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
@@ -248,7 +247,7 @@ data class UserAdminGrantDoc(
         "penaltyPoints" to penaltyPoints.coerceIn(0L, 10_000_000L),
         "giftedItemIds" to giftedItemIds.filter { it.isNotBlank() }.distinct().take(300),
         "lastGiftNote" to lastGiftNote.trim().take(160),
-        "updatedBy" to adminEmail.take(128).ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL },
+        "updatedBy" to adminEmail.trim().take(128),
         "updatedAtMs" to System.currentTimeMillis(),
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp(),
@@ -259,7 +258,7 @@ data class UserAdminGrantDoc(
         "penaltyPoints" to penaltyPoints.coerceIn(0L, 10_000_000L),
         "giftedItemIds" to giftedItemIds.filter { it.isNotBlank() }.distinct().take(300),
         "lastGiftNote" to lastGiftNote.trim().take(160),
-        "updatedBy" to adminEmail.take(128).ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL },
+        "updatedBy" to adminEmail.trim().take(128),
         "updatedAtMs" to System.currentTimeMillis(),
         "updatedAt" to FieldValue.serverTimestamp(),
     )
@@ -279,7 +278,7 @@ data class UserBanRecordDoc(
     val blockStoreAccess: Boolean = false,
     val penaltyPoints: Long = 0L,
     val reason: String = "",
-    val bannedBy: String = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
+    val bannedBy: String = "",
     val expiresAtMs: Long = 0L,
     val updatedAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -314,7 +313,7 @@ data class UserBanRecordDoc(
         "blockStoreAccess" to blockStoreAccess,
         "penaltyPoints" to penaltyPoints.coerceIn(0L, 10_000_000L),
         "reason" to reason.trim().take(240),
-        "bannedBy" to adminEmail.take(128).ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL },
+        "bannedBy" to adminEmail.trim().take(128),
         "expiresAtMs" to expiresAtMs.coerceAtLeast(0L),
         "updatedAtMs" to System.currentTimeMillis(),
         "createdAt" to FieldValue.serverTimestamp(),
@@ -332,7 +331,7 @@ data class UserBanRecordDoc(
         "blockStoreAccess" to blockStoreAccess,
         "penaltyPoints" to penaltyPoints.coerceIn(0L, 10_000_000L),
         "reason" to reason.trim().take(240),
-        "bannedBy" to adminEmail.take(128).ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL },
+        "bannedBy" to adminEmail.trim().take(128),
         "expiresAtMs" to expiresAtMs.coerceAtLeast(0L),
         "updatedAtMs" to System.currentTimeMillis(),
         "updatedAt" to FieldValue.serverTimestamp(),
@@ -601,7 +600,7 @@ data class AdminRoleDoc(
         "templateId" to templateId.trim().take(64),
         "templateName" to templateName.trim().take(40),
         "active" to active,
-        "grantedBy" to granterEmail.take(128).ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL },
+        "grantedBy" to granterEmail.trim().take(128),
         "updatedAtMs" to System.currentTimeMillis(),
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp(),
@@ -622,7 +621,7 @@ data class AdminRoleDoc(
         "templateId" to templateId.trim().take(64),
         "templateName" to templateName.trim().take(40),
         "active" to active,
-        "grantedBy" to granterEmail.take(128).ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL },
+        "grantedBy" to granterEmail.trim().take(128),
         "updatedAtMs" to System.currentTimeMillis(),
         "updatedAt" to FieldValue.serverTimestamp(),
     )

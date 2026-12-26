@@ -66,6 +66,12 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
 import com.example.core.network.UrlSecurity
+import com.example.domain.events.EventAction
+import com.example.domain.events.EventActionCodec
+import com.example.domain.events.EventActionResolver
+import com.example.domain.events.EventContentProcessor
+import com.example.domain.events.InternalDestination
+import com.example.domain.events.isApkReleaseUpdate
 import com.example.domain.model.AppVersionMatcher
 import com.example.domain.model.EventCtaType
 import com.example.domain.model.EventDisplayLocation
@@ -73,6 +79,7 @@ import com.example.domain.model.EventOperationalStatus
 import com.example.domain.model.EventTargetAudience
 import com.example.domain.model.EventType
 import com.example.domain.model.GlobalEventAnnouncement
+import com.example.domain.model.StoreCosmeticItem
 import com.example.ui.components.GlobalEventsBannerStrip
 import com.example.ui.components.parseHexColorOrFallback
 import com.example.ui.screens.profile.ColorSwatchPickerRow
@@ -85,7 +92,19 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val EventBadgeOptions = listOf("Evento", "Actualización", "Drop", "Promo", "Aviso", "Torneo")
+private val EventBadgeOptions = listOf(
+    "Evento",
+    "Novedad",
+    "Función",
+    "Corrección",
+    "Mejora",
+    "Drop",
+    "Promo",
+    "Aviso",
+    "Mantenimiento",
+    "Urgente",
+    "Actualización",
+)
 private val MirrorLabelPresets = listOf("MediaFire", "Drive", "MEGA", "Mirror")
 private const val HOUR_MS = 60L * 60L * 1000L
 private const val DAY_MS = 24L * HOUR_MS
@@ -98,26 +117,59 @@ private data class EventTemplate(
     val type: EventType,
     val accentHex: String,
     val locations: Set<EventDisplayLocation>,
+    val action: EventAction? = null,
 )
 
 private val QuickEventTemplates = listOf(
     EventTemplate(
-        label = "Actualización",
+        label = "WhatsApp",
+        title = "Comunidad de Grafeno ST",
+        message = "Únete a nuestro grupo oficial para enterarte primero de novedades, drops y avisos.\nhttps://chat.whatsapp.com/",
+        badge = "Evento",
+        type = EventType.ANNOUNCEMENT,
+        accentHex = "#25D366",
+        locations = setOf(EventDisplayLocation.HOME, EventDisplayLocation.PROFILE),
+        action = null,
+    ),
+    EventTemplate(
+        label = "Drop de Tienda",
+        title = "Nuevo DROP disponible",
+        message = "Nuevos marcos y banners de edición limitada ya disponibles en la Tienda.",
+        badge = "Drop",
+        type = EventType.ANNOUNCEMENT,
+        accentHex = "#A77BFF",
+        locations = setOf(EventDisplayLocation.HOME, EventDisplayLocation.STORE, EventDisplayLocation.PROFILE),
+        action = EventAction.InternalNavigation(InternalDestination.STORE, "Ir a Tienda"),
+    ),
+    EventTemplate(
+        label = "Novedad",
+        title = "Mejoras en la app",
+        message = "Optimizamos los eventos, tarjetas de enlace y navegación directa a la tienda.",
+        badge = "Novedad",
+        type = EventType.ANNOUNCEMENT,
+        accentHex = "#33C9FF",
+        locations = setOf(EventDisplayLocation.HOME, EventDisplayLocation.PROFILE),
+        action = EventAction.InternalNavigation(InternalDestination.NEWS_FEED, "Ver novedades"),
+    ),
+    EventTemplate(
+        label = "Actualización APK",
         title = "Nueva versión disponible",
         message = "Mejoras de rendimiento, reproducción y notificaciones en tiempo real.",
         badge = "Actualización",
         type = EventType.UPDATE,
         accentHex = "#33C9FF",
         locations = setOf(EventDisplayLocation.HOME, EventDisplayLocation.PROFILE),
+        action = null,
     ),
     EventTemplate(
-        label = "Drop de Tienda",
-        title = "Drop de Tienda",
-        message = "Nuevos marcos y banners limitados disponibles en Tienda.",
-        badge = "Drop",
+        label = "Mantenimiento",
+        title = "Mantenimiento programado",
+        message = "Realizaremos ajustes breves para mejorar la estabilidad. Gracias por tu paciencia.",
+        badge = "Mantenimiento",
         type = EventType.ANNOUNCEMENT,
-        accentHex = "#A77BFF",
-        locations = setOf(EventDisplayLocation.STORE, EventDisplayLocation.PROFILE),
+        accentHex = "#F59E0B",
+        locations = setOf(EventDisplayLocation.HOME, EventDisplayLocation.PROFILE, EventDisplayLocation.SEARCH),
+        action = null,
     ),
     EventTemplate(
         label = "Bono de Puntos",
@@ -125,29 +177,22 @@ private val QuickEventTemplates = listOf(
         message = "Mira episodios hoy y revisa tus recompensas acumuladas.",
         badge = "Promo",
         type = EventType.ANNOUNCEMENT,
-        accentHex = "#F59E0B",
-        locations = setOf(EventDisplayLocation.HOME, EventDisplayLocation.PROFILE),
-    ),
-    EventTemplate(
-        label = "Aviso global",
-        title = "Aviso de Plataforma",
-        message = "Mantenimiento breve completado. La sincronización está activa.",
-        badge = "Aviso",
-        type = EventType.ANNOUNCEMENT,
         accentHex = "#10B981",
-        locations = setOf(EventDisplayLocation.HOME, EventDisplayLocation.PROFILE, EventDisplayLocation.SEARCH),
+        locations = setOf(EventDisplayLocation.HOME, EventDisplayLocation.PROFILE),
+        action = EventAction.InternalNavigation(InternalDestination.ECONOMY_MISSIONS, "Ver misiones"),
     ),
 )
 
 fun LazyListScope.adminEventsTabItems(
     events: List<GlobalEventAnnouncement>,
+    catalogItems: List<StoreCosmeticItem> = emptyList(),
     activeNotificationsCount: Int,
     busy: Boolean,
     editingEvent: GlobalEventAnnouncement?,
     onOpenNotifications: () -> Unit,
     onEditEvent: (GlobalEventAnnouncement?) -> Unit,
     onDuplicateEvent: (GlobalEventAnnouncement) -> Unit,
-    onSaveEvent: (GlobalEventAnnouncement) -> Unit,
+    onSaveEvent: (GlobalEventAnnouncement, onSuccess: () -> Unit) -> Unit,
     onToggleActive: (GlobalEventAnnouncement) -> Unit,
     onTogglePinned: (GlobalEventAnnouncement) -> Unit,
     onDeleteEvent: (String) -> Unit,
@@ -162,6 +207,7 @@ fun LazyListScope.adminEventsTabItems(
     item(key = "admin_event_composer") {
         AdminEventComposerCard(
             editingEvent = editingEvent,
+            catalogItems = catalogItems,
             busy = busy,
             onSaveEvent = onSaveEvent,
             onCancelEdit = { onEditEvent(null) },
@@ -408,8 +454,9 @@ internal fun EventFilterChip(
 @Composable
 private fun AdminEventComposerCard(
     editingEvent: GlobalEventAnnouncement?,
+    catalogItems: List<StoreCosmeticItem>,
     busy: Boolean,
-    onSaveEvent: (GlobalEventAnnouncement) -> Unit,
+    onSaveEvent: (GlobalEventAnnouncement, onSuccess: () -> Unit) -> Unit,
     onCancelEdit: () -> Unit,
 ) {
     val presetTheme = LocalArcticTheme.current
@@ -434,8 +481,9 @@ private fun AdminEventComposerCard(
     var githubUrl by remember(editingEvent) { mutableStateOf(editingEvent?.githubUrl.orEmpty()) }
     var secondaryCtaLabel by remember(editingEvent) { mutableStateOf(editingEvent?.secondaryCtaLabel.orEmpty()) }
     var secondaryCtaUrl by remember(editingEvent) { mutableStateOf(editingEvent?.secondaryCtaUrl.orEmpty()) }
-    var ctaType by remember(editingEvent) { mutableStateOf(editingEvent?.ctaType ?: EventCtaType.NONE) }
-    var ctaTarget by remember(editingEvent) { mutableStateOf(editingEvent?.ctaTarget.orEmpty()) }
+    var selectedAction by remember(editingEvent) {
+        mutableStateOf(editingEvent?.let { EventActionCodec.decodeFromGlobalEvent(it) })
+    }
     var startsAtMs by remember(editingEvent) { mutableStateOf(editingEvent?.startsAtMs ?: 0L) }
     var endsAtMs by remember(editingEvent) { mutableStateOf(editingEvent?.endsAtMs ?: 0L) }
     var active by remember(editingEvent) { mutableStateOf(editingEvent?.active ?: true) }
@@ -443,11 +491,23 @@ private fun AdminEventComposerCard(
     var simulateUpToDate by remember { mutableStateOf(false) }
     var errorMsg by remember(editingEvent) { mutableStateOf<String?>(null) }
 
+    val (encodedCtaType, encodedCtaTarget) = remember(selectedAction) {
+        EventActionCodec.encodeForGlobalEvent(selectedAction)
+    }
+    val excludedPreviewUrls = remember(encodedCtaType, encodedCtaTarget) {
+        if (encodedCtaType == EventCtaType.EXTERNAL_URL && encodedCtaTarget.isNotBlank()) {
+            setOf(encodedCtaTarget)
+        } else {
+            emptySet()
+        }
+    }
+
     val parsedVersionCode = targetVersionCodeText.toIntOrNull()?.coerceIn(0, 1_000_000) ?: 0
     val previewEvent = remember(
         editingEvent, eventType, title, message, badgeLabel, accentHex, bonusHintText, priorityText,
         audience, displayLocations, targetVersionName, parsedVersionCode, hideIfUpToDate,
-        githubUrl, secondaryCtaLabel, secondaryCtaUrl, ctaType, ctaTarget, startsAtMs, endsAtMs, active, pinned,
+        githubUrl, secondaryCtaLabel, secondaryCtaUrl, encodedCtaType, encodedCtaTarget,
+        startsAtMs, endsAtMs, active, pinned,
     ) {
         GlobalEventAnnouncement(
             eventId = editingEvent?.eventId ?: "preview",
@@ -474,8 +534,8 @@ private fun AdminEventComposerCard(
             githubUrl = githubUrl.trim(),
             secondaryCtaLabel = secondaryCtaLabel.trim(),
             secondaryCtaUrl = secondaryCtaUrl.trim(),
-            ctaType = ctaType,
-            ctaTarget = ctaTarget.trim(),
+            ctaType = encodedCtaType,
+            ctaTarget = encodedCtaTarget,
             startsAtMs = startsAtMs,
             endsAtMs = endsAtMs,
             active = active,
@@ -485,8 +545,6 @@ private fun AdminEventComposerCard(
 
     val githubInvalid = githubUrl.isNotBlank() && UrlSecurity.validatePublicHttpsUrl(githubUrl) == null
     val secondaryInvalid = secondaryCtaUrl.isNotBlank() && UrlSecurity.validatePublicHttpsUrl(secondaryCtaUrl) == null
-    val externalCtaInvalid = ctaType == EventCtaType.EXTERNAL_URL &&
-        ctaTarget.isNotBlank() && UrlSecurity.validatePublicHttpsUrl(ctaTarget) == null
 
     val isCurrentDeviceUpToDate = remember(targetVersionName, parsedVersionCode) {
         (targetVersionName.isNotBlank() || parsedVersionCode > 0) &&
@@ -602,6 +660,8 @@ private fun AdminEventComposerCard(
                                 badgeLabel = tpl.badge
                                 accentHex = tpl.accentHex
                                 displayLocations = tpl.locations
+                                selectedAction = tpl.action
+                                errorMsg = null
                             },
                         shape = RoundedCornerShape(12.dp),
                         color = presetTheme.glassSurfaceElevated,
@@ -832,13 +892,25 @@ private fun AdminEventComposerCard(
             OutlinedTextField(
                 value = message,
                 onValueChange = { if (it.length <= 280) message = it },
-                label = { Text("Mensaje visible para la audiencia") },
-                maxLines = 3,
+                label = { Text("Mensaje visible para la audiencia (detecta enlaces)") },
+                supportingText = {
+                    Text(
+                        text = "${message.length}/280 • Pega URLs de WhatsApp, Telegram, Discord, YouTube o web y se convertirán en tarjetas.",
+                        color = KoriPalette.TextMuted,
+                    )
+                },
+                minLines = 2,
+                maxLines = 5,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("admin_event_message_input"),
                 shape = RoundedCornerShape(14.dp),
                 colors = adminInputColors(),
+            )
+
+            EmbeddedLinksPreviewSection(
+                message = message,
+                excludedUrls = excludedPreviewUrls,
             )
 
             // Display locations multi-select
@@ -920,47 +992,11 @@ private fun AdminEventComposerCard(
                 }
             }
 
-            // CTA selector (for announcements or extra CTA alongside update buttons)
-            Text("Acción principal del banner (CTA)", style = MaterialTheme.typography.labelLarge, color = KoriPalette.TextPrimary)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                EventCtaType.entries.forEach { opt ->
-                    EventFilterChip(opt.label, ctaType == opt, presetTheme.primaryAccent) { ctaType = opt }
-                }
-            }
-            if (ctaType == EventCtaType.ANIME) {
-                OutlinedTextField(
-                    value = ctaTarget,
-                    onValueChange = { if (it.length <= 120) ctaTarget = it },
-                    label = { Text("Slug del anime destino") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("admin_event_cta_target_input"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = adminInputColors(),
-                )
-            } else if (ctaType == EventCtaType.EXTERNAL_URL) {
-                OutlinedTextField(
-                    value = ctaTarget,
-                    onValueChange = { if (it.length <= 400) ctaTarget = it },
-                    label = { Text("Enlace destino (https://)") },
-                    isError = externalCtaInvalid,
-                    supportingText = if (externalCtaInvalid) {
-                        { Text("Solo enlaces públicos https:// válidos.", color = KoriPalette.ErrorRed) }
-                    } else null,
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("admin_event_cta_target_input"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = adminInputColors(),
-                )
-            }
+            AdminEventActionBuilder(
+                action = selectedAction,
+                availableStoreItems = catalogItems,
+                onActionChange = { selectedAction = it },
+            )
 
             // Schedule controls
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1103,12 +1139,15 @@ private fun AdminEventComposerCard(
                             errorMsg = "La fecha de fin debe ser posterior a la fecha de inicio."
                             return@Button
                         }
-                        if (ctaType == EventCtaType.ANIME && ctaTarget.trim().isEmpty()) {
-                            errorMsg = "Indica el slug del anime para el botón CTA."
+                        val processedMessage = EventContentProcessor.process(message)
+                        if (processedMessage.hasInvalidLinks) {
+                            val firstBad = processedMessage.invalidLinks.first()
+                            errorMsg = "Corrige el enlace no válido en el mensaje: ${firstBad.displayDescription}"
                             return@Button
                         }
-                        if (ctaType == EventCtaType.EXTERNAL_URL && UrlSecurity.validatePublicHttpsUrl(ctaTarget) == null) {
-                            errorMsg = "El enlace del botón CTA debe ser una URL pública https:// válida."
+                        val actionError = EventActionResolver.validateForPublish(selectedAction, catalogItems)
+                        if (actionError != null) {
+                            errorMsg = actionError
                             return@Button
                         }
                         if (eventType == EventType.UPDATE) {
@@ -1130,25 +1169,29 @@ private fun AdminEventComposerCard(
                             }
                         }
                         errorMsg = null
+                        val wasEditing = editingEvent != null
                         onSaveEvent(
                             previewEvent.copy(
                                 eventId = editingEvent?.eventId.orEmpty(),
                                 title = title.trim(),
                                 message = message.trim(),
+                                ctaType = encodedCtaType,
+                                ctaTarget = encodedCtaTarget,
                             ),
-                        )
-                        if (editingEvent == null) {
-                            title = ""
-                            message = ""
-                            bonusHintText = ""
-                            ctaTarget = ""
-                            targetVersionName = ""
-                            targetVersionCodeText = ""
-                            githubUrl = ""
-                            secondaryCtaLabel = ""
-                            secondaryCtaUrl = ""
-                            startsAtMs = 0L
-                            endsAtMs = 0L
+                        ) {
+                            if (!wasEditing) {
+                                title = ""
+                                message = ""
+                                bonusHintText = ""
+                                selectedAction = null
+                                targetVersionName = ""
+                                targetVersionCodeText = ""
+                                githubUrl = ""
+                                secondaryCtaLabel = ""
+                                secondaryCtaUrl = ""
+                                startsAtMs = 0L
+                                endsAtMs = 0L
+                            }
                         }
                     },
                     enabled = !busy,
@@ -1192,6 +1235,14 @@ private fun AdminEventRowCard(
     val statusAccent = eventStatusColor(status)
     val locsLabel = event.effectiveLocations().joinToString(", ") { it.label }
 
+    val decodedAction = remember(event.ctaType, event.ctaTarget) {
+        EventActionCodec.decodeFromGlobalEvent(event)
+    }
+    val detectedLinks = remember(event.message) {
+        EventContentProcessor.process(event.message)
+    }
+    val isApkUpdate = event.isApkReleaseUpdate()
+
     GlassCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -1216,8 +1267,12 @@ private fun AdminEventRowCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     BadgeTag(
-                        if (event.eventType == EventType.UPDATE) "Update" else event.badgeLabel,
-                        if (event.eventType == EventType.UPDATE) KoriPalette.BadgeCyan else accent,
+                        when {
+                            isApkUpdate -> "APK"
+                            event.eventType == EventType.UPDATE -> "Update"
+                            else -> event.badgeLabel
+                        },
+                        if (isApkUpdate || event.eventType == EventType.UPDATE) KoriPalette.BadgeCyan else accent,
                     )
                     BadgeTag(status.label, statusAccent)
                     if (event.pinned) BadgeTag("Fijado", KoriPalette.BadgeAmber)
@@ -1269,7 +1324,11 @@ private fun AdminEventRowCard(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = event.message,
+                text = if (detectedLinks.hasEmbeddedLinks) {
+                    detectedLinks.cleanedText.ifBlank { event.message }
+                } else {
+                    event.message
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = KoriPalette.TextSecondary,
                 maxLines = 3,
@@ -1280,18 +1339,34 @@ private fun AdminEventRowCard(
                     append("Audiencia: ${event.targetAudience.label}")
                     append(" • En: $locsLabel")
                     append(" • Prio: ${event.priority}")
-                    if (event.eventType == EventType.UPDATE && event.targetVersionName.isNotBlank()) {
+                    if (isApkUpdate && event.targetVersionName.isNotBlank()) {
                         append(" • v${event.targetVersionName.removePrefix("v")}")
                         if (event.hideIfUpToDate) append(" (oculta al día)")
                     }
-                    if (event.ctaType != EventCtaType.NONE) append(" • CTA: ${event.ctaType.label}")
+                    if (decodedAction != null) {
+                        val actionDesc = when (decodedAction) {
+                            is EventAction.OpenStoreItem -> if (decodedAction.isDrop) "DROP (${decodedAction.itemId})" else "Producto (${decodedAction.itemId})"
+                            is EventAction.OpenStoreCategory -> "Cat: ${decodedAction.category.label}"
+                            is EventAction.InternalNavigation -> decodedAction.destination.label
+                            is EventAction.OpenAnime -> "Anime: ${decodedAction.slug}"
+                            is EventAction.OpenExternalLink -> decodedAction.link.platform.displayName
+                        }
+                        append(" • CTA: $actionDesc")
+                    }
+                    if (detectedLinks.hasEmbeddedLinks) {
+                        val platforms = detectedLinks.links.map { it.platform.displayName }.distinct().joinToString(", ")
+                        append(" • Enlaces: $platforms")
+                    }
+                    if (detectedLinks.hasInvalidLinks) {
+                        append(" • ⚠ ${detectedLinks.invalidLinks.size} enlace(s) inválido(s)")
+                    }
                     if (event.startsAtMs > 0L || event.endsAtMs > 0L) {
                         append(" • ${formatScheduleMs(event.startsAtMs, "Ahora")} → ${formatScheduleMs(event.endsAtMs, "∞")}")
                     }
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = KoriPalette.TextMuted,
-                maxLines = 2,
+                color = if (detectedLinks.hasInvalidLinks) KoriPalette.BadgeAmber else KoriPalette.TextMuted,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
         }

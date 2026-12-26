@@ -24,9 +24,9 @@ import org.robolectric.annotation.Config
 class StartupAndMigrationTest {
 
     @Test
-    fun `room v2 database migrates cleanly through v4 without schema mismatch`() = runTest {
+    fun `room v2 database migrates cleanly through v5 without schema mismatch`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val dbName = "test_migration_v2_v4.db"
+        val dbName = "test_migration_v2_v5.db"
         context.deleteDatabase(dbName)
 
         val dbFile = context.getDatabasePath(dbName)
@@ -102,6 +102,7 @@ class StartupAndMigrationTest {
                 KoriDatabase.MIGRATION_1_2,
                 KoriDatabase.MIGRATION_2_3,
                 KoriDatabase.MIGRATION_3_4,
+                KoriDatabase.MIGRATION_4_5,
             )
             .allowMainThreadQueries()
             .build()
@@ -146,6 +147,22 @@ class StartupAndMigrationTest {
             assertEquals(1, historyRows.size)
             assertEquals("frieren", historyRows.first().queryText)
             assertEquals(2023, historyRows.first().year)
+
+            val tombstoneKey = com.example.data.local.SyncTombstoneEntity.keyFor(
+                com.example.data.local.SyncTombstoneEntity.TYPE_SAVED_ANIME,
+                "frieren",
+            )
+            dao.upsertSyncTombstone(
+                com.example.data.local.SyncTombstoneEntity(
+                    tombstoneKey = tombstoneKey,
+                    entityType = com.example.data.local.SyncTombstoneEntity.TYPE_SAVED_ANIME,
+                    entityKey = "frieren",
+                    deletedAtMs = 1700000010000L,
+                ),
+            )
+            val savedTombstone = dao.getSyncTombstone(tombstoneKey)
+            assertNotNull(savedTombstone)
+            assertEquals(1700000010000L, savedTombstone?.deletedAtMs)
         } finally {
             migratedDb.close()
             context.deleteDatabase(dbName)
