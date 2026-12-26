@@ -256,6 +256,7 @@ fun ProfileAvatarImage(
     username: String,
     modifier: Modifier = Modifier,
     sizeHintDp: Dp = 72.dp,
+    contentDescriptionText: String? = null,
 ) {
     val presetTheme = LocalArcticTheme.current
     val fallbackPreset = remember(avatarValue) { ProfileArtworkCatalog.findAvatar(avatarValue) }
@@ -276,9 +277,16 @@ fun ProfileAvatarImage(
             username.trim().firstOrNull()?.uppercase() ?: "G"
         }
     }
+    val semanticModifier = if (!contentDescriptionText.isNullOrBlank()) {
+        Modifier.semantics { contentDescription = contentDescriptionText }
+    } else {
+        Modifier
+    }
 
     Box(
-        modifier = modifier.background(bgBrush),
+        modifier = modifier
+            .then(semanticModifier)
+            .background(bgBrush),
         contentAlignment = Alignment.Center,
     ) {
         // Fallback monogram underneath remote/decoded layers

@@ -98,6 +98,7 @@ fun EconomyHubScreen(
     val selectedAuctionId by viewModel.selectedAuctionId.collectAsStateWithLifecycle()
     val selectedAuctionBids by viewModel.selectedAuctionBids.collectAsStateWithLifecycle()
     val communityProfiles by viewModel.communityProfiles.collectAsStateWithLifecycle()
+    val communityPaginationState by viewModel.communityPaginationState.collectAsStateWithLifecycle()
     val economyConfig by viewModel.economyConfig.collectAsStateWithLifecycle()
     val marketState by viewModel.marketEconomyState.collectAsStateWithLifecycle()
     val userSettings by viewModel.userSettings.collectAsStateWithLifecycle()
@@ -170,6 +171,11 @@ fun EconomyHubScreen(
         top = contentTopPadding,
         bottom = navBarBottom + 24.dp,
     )
+    LaunchedEffect(activeTab) {
+        if (activeTab == EconomyTab.GIFTS) {
+            viewModel.loadCommunityProfilesIfNeeded()
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Scrollable content layer captured behind the translucent floating pill header.
@@ -240,6 +246,10 @@ fun EconomyHubScreen(
                         lifetimePoints = unifiedSnapshot.lifetimeEarnedPoints,
                         dailyLimit = dailyGiftLimit,
                         communityProfiles = communityProfiles,
+                        hasMoreProfiles = communityPaginationState.hasMore,
+                        isLoadingMoreProfiles = communityPaginationState.isLoadingMore,
+                        onLoadMoreProfiles = { viewModel.loadMoreCommunityProfiles() },
+                        onRefreshProfiles = { viewModel.loadCommunityProfilesIfNeeded(forceRefresh = true) },
                         receivedGifts = receivedGifts,
                         sentGifts = sentGifts,
                         isBusy = isBusy,

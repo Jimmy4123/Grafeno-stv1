@@ -56,10 +56,12 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -179,6 +181,7 @@ fun ProfileHubScreen(
     val ownProfile by viewModel.ownProfile.collectAsStateWithLifecycle()
     val ownSavedAnime by viewModel.ownSavedAnime.collectAsStateWithLifecycle()
     val communityUsersState by viewModel.communityUsersState.collectAsStateWithLifecycle()
+    val communityPaginationState by viewModel.communityPaginationState.collectAsStateWithLifecycle()
     val storeCatalog by viewModel.storeCatalog.collectAsStateWithLifecycle()
     val allCatalogItems by viewModel.allCatalogItems.collectAsStateWithLifecycle()
     val walletState by viewModel.walletState.collectAsStateWithLifecycle()
@@ -198,6 +201,11 @@ fun ProfileHubScreen(
     val storeBlocked = activeBan != null && activeBan.blocksStoreAccess && !adminAccess.isSuperAdmin
 
     var selectedTab by remember { mutableIntStateOf(0) }
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == 3) {
+            viewModel.loadCommunityProfilesIfNeeded()
+        }
+    }
     var selectedStoreCategory by remember { mutableStateOf(StoreCategory.ALL) }
     var highlightedStoreItemId by remember { mutableStateOf<String?>(null) }
     val storeVideoSlots = remember { mutableStateListOf<String>() }
@@ -1083,6 +1091,19 @@ fun ProfileHubScreen(
                                     maxLines = 1,
                                 )
                             }
+                            TextButton(
+                                onClick = { viewModel.loadCommunityProfilesIfNeeded(forceRefresh = true) },
+                                enabled = !communityPaginationState.isLoading,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("community_refresh_button"),
+                            ) {
+                                Text(
+                                    text = "Actualizar",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = presetTheme.primaryAccent,
+                                )
+                            }
                         }
                     }
 
@@ -1106,11 +1127,21 @@ fun ProfileHubScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     contentPadding = PaddingValues(18.dp),
                                 ) {
-                                    Text(
-                                        text = st.message,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = KoriPalette.ErrorRed,
-                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = st.message,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = KoriPalette.ErrorRed,
+                                        )
+                                        TextButton(
+                                            onClick = { viewModel.loadCommunityProfilesIfNeeded(forceRefresh = true) },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("community_retry_button"),
+                                        ) {
+                                            Text("Reintentar")
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1145,6 +1176,34 @@ fun ProfileHubScreen(
                                         user = user,
                                         onClick = { onOpenPublicProfile(user.userId) },
                                     )
+                                }
+                                if (communityPaginationState.hasMore && searchQuery.isBlank()) {
+                                    item(key = "community_load_more") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = { viewModel.loadMoreCommunityProfiles() },
+                                                enabled = !communityPaginationState.isLoadingMore,
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("community_load_more_button"),
+                                            ) {
+                                                if (communityPaginationState.isLoadingMore) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(18.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = presetTheme.primaryAccent,
+                                                    )
+                                                } else {
+                                                    Text("Cargar más perfiles")
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                     }

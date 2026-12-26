@@ -67,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -78,6 +79,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.data.local.SavedAnimeEntity
 import com.example.data.local.WatchHistoryEntity
 import com.example.domain.model.WatchStatus
@@ -143,7 +145,7 @@ fun CollectionScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Mi Lista",
+                text = stringResource(R.string.collection_title),
                 style = MaterialTheme.typography.headlineSmall,
                 color = KoriPalette.TextPrimary,
                 fontWeight = FontWeight.Bold,
@@ -205,11 +207,13 @@ fun CollectionScreen(
                     .testTag("collection_local_filter"),
                 placeholder = {
                     Text(
-                        text = if (state.activeSection == CollectionSection.SAVED) {
-                            "Filtrar en guardados…"
-                        } else {
-                            "Filtrar en historial…"
-                        },
+                        text = stringResource(
+                            if (state.activeSection == CollectionSection.SAVED) {
+                                R.string.collection_filter_saved_hint
+                            } else {
+                                R.string.collection_filter_history_hint
+                            },
+                        ),
                         color = KoriPalette.TextSecondary,
                     )
                 },
@@ -228,7 +232,7 @@ fun CollectionScreen(
                         IconButton(onClick = { viewModel.updateFilterQuery("") }) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = "Limpiar filtro",
+                                contentDescription = stringResource(R.string.collection_clear_filter_cd),
                                 tint = KoriPalette.TextSecondary,
                             )
                         }
@@ -330,11 +334,11 @@ fun CollectionScreen(
         com.example.ui.theme.StyledAlertDialog(
             onDismissRequest = { showClearHistoryDialog = false },
             title = {
-                Text("Limpiar historial", color = KoriPalette.TextPrimary)
+                Text(stringResource(R.string.collection_clear_history_title), color = KoriPalette.TextPrimary)
             },
             text = {
                 Text(
-                    text = "Se eliminará todo el progreso de episodios vistos guardado en este dispositivo.",
+                    text = stringResource(R.string.collection_clear_history_body),
                     color = KoriPalette.TextSecondary,
                 )
             },
@@ -350,12 +354,12 @@ fun CollectionScreen(
                         contentColor = KoriPalette.OnError,
                     ),
                 ) {
-                    Text("Eliminar todo")
+                    Text(stringResource(R.string.collection_delete_all))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showClearHistoryDialog = false }) {
-                    Text("Cancelar", color = KoriPalette.TextSecondary)
+                    Text(stringResource(R.string.common_cancel), color = KoriPalette.TextSecondary)
                 }
             },
         )
@@ -398,7 +402,7 @@ private fun SavedSectionContent(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     StatusFilterPill(
-                        label = "Todos (${state.allSavedCount})",
+                        label = stringResource(R.string.collection_filter_all_count, state.allSavedCount),
                         selected = state.selectedStatusFilter == null,
                         onClick = { onSelectStatusFilter(null) },
                         tag = "saved_filter_all",
@@ -442,7 +446,7 @@ private fun SavedSectionContent(
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.Sort,
-                                contentDescription = "Ordenar lista",
+                                contentDescription = stringResource(R.string.collection_sort_cd),
                                 tint = preset.primaryAccent,
                                 modifier = Modifier.size(16.dp),
                             )
@@ -476,10 +480,10 @@ private fun SavedSectionContent(
         if (state.allSavedCount == 0) {
             CollectionEmptyState(
                 icon = Icons.Rounded.BookmarkBorder,
-                title = "Tu lista está vacía",
-                subtitle = "Guarda animes desde Inicio o Buscador para organizar lo que estás viendo, pendiente o completado.",
-                primaryLabel = "Ir a Buscador",
-                secondaryLabel = "Ver Inicio",
+                title = stringResource(R.string.collection_empty_saved_title),
+                subtitle = stringResource(R.string.collection_empty_saved_subtitle),
+                primaryLabel = stringResource(R.string.collection_go_search),
+                secondaryLabel = stringResource(R.string.collection_go_home_short),
                 onPrimaryClick = onExploreSearch,
                 onSecondaryClick = onExploreHome,
                 bottomPadding = contentBottomPadding,
@@ -487,10 +491,10 @@ private fun SavedSectionContent(
         } else if (state.savedItems.isEmpty()) {
             CollectionEmptyState(
                 icon = Icons.Rounded.Search,
-                title = "Sin coincidencias",
-                subtitle = "No hay títulos guardados que coincidan con el filtro actual.",
-                primaryLabel = "Mostrar todos",
-                secondaryLabel = "Buscar en catálogo",
+                title = stringResource(R.string.collection_empty_matches_title),
+                subtitle = stringResource(R.string.collection_empty_matches_subtitle),
+                primaryLabel = stringResource(R.string.collection_show_all),
+                secondaryLabel = stringResource(R.string.collection_search_catalog),
                 onPrimaryClick = onClearLocalFilter,
                 onSecondaryClick = onExploreSearch,
                 bottomPadding = contentBottomPadding,
@@ -640,9 +644,9 @@ private fun SavedAnimeRowCard(
                 }
 
                 val progressText = when {
-                    progress != null -> "Ep. ${item.lastWatchedEpisode} / ${item.episodesCount}"
-                    item.lastWatchedEpisode > 0 -> "Visto hasta Ep. ${item.lastWatchedEpisode}"
-                    else -> "Sin episodios vistos aún"
+                    progress != null -> stringResource(R.string.collection_episode_progress, item.lastWatchedEpisode, item.episodesCount)
+                    item.lastWatchedEpisode > 0 -> stringResource(R.string.collection_watched_up_to, item.lastWatchedEpisode)
+                    else -> stringResource(R.string.collection_no_episodes_yet)
                 }
                 Text(
                     text = progressText,
@@ -687,7 +691,7 @@ private fun SavedAnimeRowCard(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Reproducir ${item.title}",
+                            contentDescription = stringResource(R.string.collection_play_cd, item.title),
                             tint = preset.primaryAccent,
                         )
                     }
@@ -700,7 +704,7 @@ private fun SavedAnimeRowCard(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "Cambiar estado de ${item.title}",
+                            contentDescription = stringResource(R.string.collection_change_status_cd, item.title),
                             tint = KoriPalette.TextSecondary,
                         )
                     }
@@ -725,7 +729,7 @@ private fun SavedAnimeRowCard(
                             )
                         }
                         DropdownMenuItem(
-                            text = { Text("Quitar de Mi Lista", color = KoriPalette.ErrorRed) },
+                            text = { Text(stringResource(R.string.collection_remove_item), color = KoriPalette.ErrorRed) },
                             onClick = {
                                 menuExpanded = false
                                 onRemove()
@@ -757,10 +761,10 @@ private fun HistorySectionContent(
     if (state.historyCount == 0) {
         CollectionEmptyState(
             icon = Icons.Rounded.History,
-            title = "Sin episodios vistos todavía",
-            subtitle = "Tu progreso de reproducción se guardará aquí automáticamente para continuar justo donde quedaste.",
-            primaryLabel = "Ir a Inicio",
-            secondaryLabel = "Abrir Buscador",
+            title = stringResource(R.string.collection_empty_history_title),
+            subtitle = stringResource(R.string.collection_empty_history_subtitle),
+            primaryLabel = stringResource(R.string.collection_go_home),
+            secondaryLabel = stringResource(R.string.collection_open_search),
             onPrimaryClick = onExploreHome,
             onSecondaryClick = onExploreSearch,
             bottomPadding = contentBottomPadding,
@@ -768,10 +772,10 @@ private fun HistorySectionContent(
     } else if (state.historyGroups.isEmpty()) {
         CollectionEmptyState(
             icon = Icons.Rounded.Search,
-            title = "Sin resultados en historial",
-            subtitle = "Ningún episodio coincide con tu filtro actual.",
-            primaryLabel = "Explorar Buscador",
-            secondaryLabel = "Ir a Inicio",
+            title = stringResource(R.string.collection_empty_history_filter_title),
+            subtitle = stringResource(R.string.collection_empty_history_filter_subtitle),
+            primaryLabel = stringResource(R.string.collection_explore_search),
+            secondaryLabel = stringResource(R.string.collection_go_home),
             onPrimaryClick = onExploreSearch,
             onSecondaryClick = onExploreHome,
             bottomPadding = contentBottomPadding,
@@ -798,9 +802,9 @@ private fun HistorySectionContent(
                 ) {
                     Text(
                         text = if (state.localFilterQuery.isBlank()) {
-                            "$visibleHistoryCount episodios registrados"
+                            stringResource(R.string.collection_history_count, visibleHistoryCount)
                         } else {
-                            "$visibleHistoryCount resultados"
+                            stringResource(R.string.collection_results_count, visibleHistoryCount)
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = KoriPalette.TextSecondary,
@@ -819,7 +823,7 @@ private fun HistorySectionContent(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = "Vaciar",
+                            text = stringResource(R.string.collection_empty_action),
                             style = MaterialTheme.typography.labelMedium,
                             color = KoriPalette.ErrorRed,
                         )
@@ -900,7 +904,7 @@ private fun HistoryRowCard(
                     model = entry.posterUrl,
                     contentDescription = entry.animeTitle,
                     fallbackTitle = entry.animeTitle,
-                    fallbackCategory = "Ep. ${entry.episodeNumber}",
+                    fallbackCategory = stringResource(R.string.collection_episode_short, entry.episodeNumber),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -943,7 +947,7 @@ private fun HistoryRowCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Ep. ${entry.episodeNumber}",
+                        text = stringResource(R.string.collection_episode_short, entry.episodeNumber),
                         style = MaterialTheme.typography.labelMedium,
                         color = preset.primaryAccent,
                         fontWeight = FontWeight.Bold,
@@ -956,7 +960,7 @@ private fun HistoryRowCard(
                     if (entry.completed) {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = "Completado",
+                            contentDescription = stringResource(R.string.common_completed),
                             tint = KoriPalette.BadgeEmerald,
                             modifier = Modifier.size(14.dp),
                         )
@@ -964,13 +968,13 @@ private fun HistoryRowCard(
                 }
 
                 val statusSubtitle = if (entry.completed) {
-                    "Completado • Toca para ver Ep. ${entry.episodeNumber + 1}"
+                    stringResource(R.string.collection_completed_next_ep, entry.episodeNumber + 1)
                 } else {
                     val remainingMin = ((entry.durationMs - entry.positionMs).coerceAtLeast(0L) / 60_000L).toInt()
                     if (entry.durationMs > 0L && remainingMin > 0) {
-                        "Quedan ${remainingMin} min"
+                        stringResource(R.string.collection_remaining_min, remainingMin)
                     } else {
-                        "En progreso"
+                        stringResource(R.string.common_in_progress)
                     }
                 }
                 Text(
@@ -988,7 +992,7 @@ private fun HistoryRowCard(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Eliminar del historial",
+                    contentDescription = stringResource(R.string.collection_delete_history_cd),
                     tint = KoriPalette.TextMuted,
                     modifier = Modifier.size(20.dp),
                 )

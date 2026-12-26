@@ -1198,6 +1198,10 @@ class PlayerViewModel(
         )
     }
 
+    fun flushPendingCloudSync(reason: String = "player_event") {
+        repository.flushPendingCloudSyncAsync(reason)
+    }
+
     override fun onCleared() {
         repository.setPlaybackSessionActive(false)
         repository.setActivePlaybackUrl(null)
@@ -1231,6 +1235,7 @@ class PlayerViewModel(
                 syncToCloud = true,
             )
         }
+        repository.flushPendingCloudSyncAsync("player_exit")
         super.onCleared()
     }
 

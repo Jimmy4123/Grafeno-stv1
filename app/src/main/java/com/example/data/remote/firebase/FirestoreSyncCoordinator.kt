@@ -30,14 +30,17 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface CloudSyncState {
     data object Idle : CloudSyncState
@@ -70,10 +73,14 @@ class FirestoreSyncCoordinator(
     companion object {
         private const val MAX_PROVISION_ATTEMPTS = 3
         private const val TOMBSTONE_RETENTION_MS = 90L * 24L * 60L * 60L * 1000L
+        const val PERIODIC_FLUSH_INTERVAL_MS = 30L * 60L * 1000L
+        private const val SIGN_OUT_FLUSH_TIMEOUT_MS = 5_000L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + AppDispatchers.io)
     private val sessionMutex = Mutex()
+    private val queueMutex = Mutex()
+    private val flushMutex = Mutex()
 
     private val _syncState = MutableStateFlow<CloudSyncState>(CloudSyncState.Idle)
     val syncState: StateFlow<CloudSyncState> = _syncState.asStateFlow()
@@ -81,10 +88,25 @@ class FirestoreSyncCoordinator(
     private val _pendingHandleCollision = MutableStateFlow<PendingHandleCollision?>(null)
     val pendingHandleCollision: StateFlow<PendingHandleCollision?> = _pendingHandleCollision.asStateFlow()
 
+    private val _pendingSyncCount = MutableStateFlow(0)
+    val pendingSyncCount: StateFlow<Int> = _pendingSyncCount.asStateFlow()
+
+    private val _lastSyncedAtMs = MutableStateFlow<Long?>(null)
+    val lastSyncedAtMs: StateFlow<Long?> = _lastSyncedAtMs.asStateFlow()
+
+    val telemetry = SyncTelemetryCounters()
+
     private var activeUid: String? = null
     private var listenerJobs: List<Job> = emptyList()
+    private var periodicFlushJob: Job? = null
     private var knownRemoteSavedSlugs: Set<String> = emptySet()
     private var knownRemoteHistoryKeys: Set<String> = emptySet()
+    private var knownRemoteSessionKeys: Set<String> = emptySet()
+    private var knownRemoteTombstoneKeys: Set<String> = emptySet()
+    private var lastUploadedProfileSnapshot: PublicProfileCountsSnapshot? = null
+    private var cachedOwnPublicProfile: PublicUserProfile? = null
+    private var pendingQueue: PendingSyncQueueSnapshot = PendingSyncQueueSnapshot()
+    private var pendingQueueLoadedForUid: String? = null
     private val provisionAttempts = mutableMapOf<String, Int>()
 
     init {
@@ -97,10 +119,48 @@ class FirestoreSyncCoordinator(
             object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     val uid = activeUid ?: auth.currentUser?.uid ?: return
-                    scope.launch { drainPendingCloudSync(uid) }
+                    scope.launch {
+                        flushPendingSyncInternal(uid = uid, reason = "network_restored")
+                    }
                 }
             },
         )
+    }
+
+    private suspend fun ensureQueueLoadedLocked(uid: String) {
+        if (pendingQueueLoadedForUid == uid) return
+        val raw = preferences.getPendingSyncQueueJson(uid)
+        pendingQueue = PendingSyncQueueSnapshot.decode(raw)
+        pendingQueueLoadedForUid = uid
+        _pendingSyncCount.value = pendingQueue.totalPendingCount
+    }
+
+    private suspend fun updateQueue(
+        uid: String,
+        transform: (PendingSyncQueueSnapshot) -> PendingSyncQueueSnapshot,
+    ) {
+        queueMutex.withLock {
+            ensureQueueLoadedLocked(uid)
+            val updated = transform(pendingQueue)
+            if (updated == pendingQueue) return@withLock
+            pendingQueue = updated
+            _pendingSyncCount.value = updated.totalPendingCount
+            preferences.savePendingSyncQueueJson(
+                uid = uid,
+                json = if (updated.isEmpty) "" else updated.encode(),
+            )
+        }
+    }
+
+    private fun startPeriodicFlushTimerLocked(uid: String) {
+        periodicFlushJob?.cancel()
+        periodicFlushJob = scope.launch {
+            while (isActive) {
+                delay(PERIODIC_FLUSH_INTERVAL_MS)
+                if (activeUid != uid) break
+                flushPendingSyncInternal(uid = uid, reason = "periodic_30m")
+            }
+        }
     }
 
     private fun nextProvisionAttempt(uid: String, reset: Boolean = false): Int {
@@ -208,13 +268,17 @@ class FirestoreSyncCoordinator(
                     pushLocalData = sameAccount || isGuestOnboardingNewAccount,
                     isGuestOnboardingNewAccount = isGuestOnboardingNewAccount,
                     prefetchedProfile = remoteProfileProbe,
+                    prefetchedPublicProfile = remotePublicProbe,
                 )
                 attachRealtimeListenersLocked(uid)
-                scope.launch { drainPendingCloudSync(uid) }
+                startPeriodicFlushTimerLocked(uid)
+                scope.launch { flushPendingSyncInternal(uid = uid, reason = "session_start") }
 
                 val savedCount = dao.observeSavedAnime().first().size
+                val now = System.currentTimeMillis()
+                _lastSyncedAtMs.value = now
                 _syncState.value = CloudSyncState.Synced(
-                    lastSyncedAtMs = System.currentTimeMillis(),
+                    lastSyncedAtMs = now,
                     syncedItemsCount = savedCount,
                 )
             } catch (e: CancellationException) {
@@ -230,6 +294,7 @@ class FirestoreSyncCoordinator(
     suspend fun syncNow() {
         val user = auth.currentUser ?: return
         if (preferences.isAccountDeletionPending(user.uid)) return
+        flushPendingSyncInternal(uid = user.uid, reason = "manual_sync_preflush")
         sessionMutex.withLock {
             if (preferences.isAccountDeletionPending(user.uid)) return@withLock
             nextProvisionAttempt(user.uid, reset = true)
@@ -241,8 +306,10 @@ class FirestoreSyncCoordinator(
                     isGuestOnboardingNewAccount = false,
                 )
                 val savedCount = dao.observeSavedAnime().first().size
+                val now = System.currentTimeMillis()
+                _lastSyncedAtMs.value = now
                 _syncState.value = CloudSyncState.Synced(
-                    lastSyncedAtMs = System.currentTimeMillis(),
+                    lastSyncedAtMs = now,
                     syncedItemsCount = savedCount,
                 )
             } catch (e: CancellationException) {
@@ -255,13 +322,53 @@ class FirestoreSyncCoordinator(
         }
     }
 
+    /**
+     * Flushes any coalesced dirty keys to Firestore before FirebaseAuth sign-out invalidates the token.
+     */
+    suspend fun flushPendingSyncBeforeSignOut() {
+        val uid = activeUid ?: auth.currentUser?.uid ?: return
+        withTimeoutOrNull(SIGN_OUT_FLUSH_TIMEOUT_MS) {
+            flushPendingSyncInternal(uid = uid, reason = "sign_out")
+        }
+    }
+
+    suspend fun flushPendingSync(reason: String = "manual"): Result<Int> {
+        val uid = activeUid ?: auth.currentUser?.uid ?: return Result.success(0)
+        return flushPendingSyncInternal(uid = uid, reason = reason)
+    }
+
+    fun flushPendingSyncAsync(reason: String = "lifecycle") {
+        val uid = activeUid ?: auth.currentUser?.uid ?: return
+        scope.launch {
+            flushPendingSyncInternal(uid = uid, reason = reason)
+        }
+    }
+
     suspend fun prepareForSignOut() {
+        // Attempt final flush before wiping local Room/DataStore if auth token is still active.
+        val uidBeforeFlush = activeUid ?: auth.currentUser?.uid
+        if (uidBeforeFlush != null && auth.currentUser?.uid == uidBeforeFlush) {
+            withTimeoutOrNull(SIGN_OUT_FLUSH_TIMEOUT_MS) {
+                flushPendingSyncInternal(uid = uidBeforeFlush, reason = "prepare_sign_out")
+            }
+        }
         sessionMutex.withLock {
             val uidBefore = activeUid ?: preferences.getLastSyncedUid()
+            periodicFlushJob?.cancel()
+            periodicFlushJob = null
             stopListenersLocked()
             activeUid = null
             knownRemoteSavedSlugs = emptySet()
             knownRemoteHistoryKeys = emptySet()
+            knownRemoteSessionKeys = emptySet()
+            knownRemoteTombstoneKeys = emptySet()
+            lastUploadedProfileSnapshot = null
+            cachedOwnPublicProfile = null
+            queueMutex.withLock {
+                pendingQueue = PendingSyncQueueSnapshot()
+                pendingQueueLoadedForUid = null
+                _pendingSyncCount.value = 0
+            }
             _pendingHandleCollision.value = null
             preferences.setLastSyncedUid(null)
             preferences.setLastActiveScope(null)
@@ -272,6 +379,7 @@ class FirestoreSyncCoordinator(
             dao.clearPlaybackSessions()
             dao.clearSearchHistory()
             dao.clearSyncTombstones()
+            _lastSyncedAtMs.value = null
             _syncState.value = CloudSyncState.Idle
         }
     }
@@ -392,6 +500,8 @@ class FirestoreSyncCoordinator(
     }
 
     private suspend fun stopListenersLocked() {
+        periodicFlushJob?.cancel()
+        periodicFlushJob = null
         listenerJobs.forEach { job ->
             job.cancelAndJoin()
         }
@@ -403,6 +513,7 @@ class FirestoreSyncCoordinator(
         pushLocalData: Boolean,
         isGuestOnboardingNewAccount: Boolean,
         prefetchedProfile: UserProfileDoc? = null,
+        prefetchedPublicProfile: PublicUserProfile? = null,
     ) {
         val uid = user.uid
 
@@ -470,13 +581,14 @@ class FirestoreSyncCoordinator(
             mergedTombstones.values.forEach { t ->
                 val remoteT = remoteTombstoneMap[t.tombstoneKey]
                 if (remoteT == null || t.deletedAtMs > remoteT.deletedAtMs) {
-                    firestoreRepo.upsertSyncTombstone(t)
+                    firestoreRepo.upsertSyncTombstone(t, knownExists = remoteT != null)
                 }
             }
         }
         if (remoteTombstones.any { it.deletedAtMs < pruneCutoffMs }) {
             firestoreRepo.deleteSyncTombstonesOlderThan(pruneCutoffMs)
         }
+        knownRemoteTombstoneKeys = mergedTombstones.keys.filter { it in remoteTombstoneMap || pushLocalData }.toSet()
 
         val savedTombstones = mergedTombstones.values
             .filter { it.entityType == SyncTombstoneEntity.TYPE_SAVED_ANIME }
@@ -504,17 +616,26 @@ class FirestoreSyncCoordinator(
         savedPlan.toUpsertLocal.forEach { remote ->
             dao.upsertSavedAnime(remote.toRoomEntity())
         }
+        val remoteSavedSlugs = remoteSaved.map { it.slug }.toSet()
+        val savedBatchOps = mutableListOf<FirestoreBatchOp>()
         savedPlan.toDeleteRemoteKeys.forEach { slug ->
-            firestoreRepo.deleteSavedAnime(slug)
+            savedBatchOps.add(FirestoreBatchOp.DeleteSaved(slug))
         }
         savedPlan.toUpsertRemote.forEach { local ->
-            firestoreRepo.upsertSavedAnime(local)
+            savedBatchOps.add(FirestoreBatchOp.UpsertSaved(local, knownExists = local.slug in remoteSavedSlugs))
         }
         savedPlan.staleTombstonesToDelete.forEach { slug ->
-            dao.deleteSyncTombstone(SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, slug))
-            firestoreRepo.deleteSyncTombstone(SyncTombstoneEntity.TYPE_SAVED_ANIME, slug)
+            val tKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, slug)
+            dao.deleteSyncTombstone(tKey)
+            if (tKey in remoteTombstoneMap) {
+                savedBatchOps.add(FirestoreBatchOp.DeleteTombstone(SyncTombstoneEntity.TYPE_SAVED_ANIME, slug))
+            }
         }
-        knownRemoteSavedSlugs = (remoteSaved.map { it.slug }.toSet() - savedPlan.toDeleteRemoteKeys.toSet()) +
+        if (savedBatchOps.isNotEmpty()) {
+            firestoreRepo.commitBatchOperations(savedBatchOps).getOrThrow()
+            telemetry.recordCommittedBatch(savedBatchOps.size)
+        }
+        knownRemoteSavedSlugs = (remoteSavedSlugs - savedPlan.toDeleteRemoteKeys.toSet()) +
             savedPlan.toUpsertRemote.map { it.slug }
 
         // 3. Watch history (tombstone-aware merge + monotonic completed flag)
@@ -542,8 +663,9 @@ class FirestoreSyncCoordinator(
             }
             dao.upsertWatchHistory(merged)
         }
+        val historyBatchOps = mutableListOf<FirestoreBatchOp>()
         historyPlan.toDeleteRemoteKeys.forEach { key ->
-            firestoreRepo.deleteWatchHistory(key)
+            historyBatchOps.add(FirestoreBatchOp.DeleteHistory(key))
         }
         historyPlan.toUpsertRemote.forEach { local ->
             val remote = remoteHistoryByKey[local.key]
@@ -552,13 +674,20 @@ class FirestoreSyncCoordinator(
             } else {
                 local
             }
-            firestoreRepo.upsertWatchHistory(merged)
+            historyBatchOps.add(FirestoreBatchOp.UpsertHistory(merged, knownExists = remote != null))
         }
         historyPlan.staleTombstonesToDelete.forEach { key ->
-            dao.deleteSyncTombstone(SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, key))
-            firestoreRepo.deleteSyncTombstone(SyncTombstoneEntity.TYPE_WATCH_HISTORY, key)
+            val tKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, key)
+            dao.deleteSyncTombstone(tKey)
+            if (tKey in remoteTombstoneMap) {
+                historyBatchOps.add(FirestoreBatchOp.DeleteTombstone(SyncTombstoneEntity.TYPE_WATCH_HISTORY, key))
+            }
         }
-        knownRemoteHistoryKeys = (remoteHistory.map { it.entryKey }.toSet() - historyPlan.toDeleteRemoteKeys.toSet()) +
+        if (historyBatchOps.isNotEmpty()) {
+            firestoreRepo.commitBatchOperations(historyBatchOps).getOrThrow()
+            telemetry.recordCommittedBatch(historyBatchOps.size)
+        }
+        knownRemoteHistoryKeys = (remoteHistoryByKey.keys - historyPlan.toDeleteRemoteKeys.toSet()) +
             historyPlan.toUpsertRemote.map { it.key }
 
         // 4. Playback sessions
@@ -589,7 +718,9 @@ class FirestoreSyncCoordinator(
                 )
             }
         }
+        val pushedSessionKeys = mutableSetOf<String>()
         if (pushLocalData) {
+            val sessionOps = mutableListOf<FirestoreBatchOp>()
             localSessions.forEach { local ->
                 val key = PlaybackSessionDoc.deterministicSessionKey(
                     local.slug,
@@ -598,30 +729,38 @@ class FirestoreSyncCoordinator(
                 )
                 val remote = remoteBySignature[key]
                 if (remote == null || local.watchedDurationMs > remote.watchedDurationMs) {
-                    firestoreRepo.upsertPlaybackSession(local)
+                    sessionOps.add(FirestoreBatchOp.UpsertSession(local, knownExists = remote != null))
+                    pushedSessionKeys += key
                 }
             }
+            if (sessionOps.isNotEmpty()) {
+                firestoreRepo.commitBatchOperations(sessionOps).getOrThrow()
+                telemetry.recordCommittedBatch(sessionOps.size)
+            }
         }
+        knownRemoteSessionKeys = remoteBySignature.keys + pushedSessionKeys
 
         // 5. Public community profile, wallet, point claims & public library mirror
         syncPublicProfileAndLibraryInternal(
             user = user,
             isGuestOnboardingNewAccount = isGuestOnboardingNewAccount,
+            prefetchedPublicProfile = prefetchedPublicProfile,
         )
     }
 
     private suspend fun syncPublicProfileAndLibraryInternal(
         user: FirebaseUser,
         isGuestOnboardingNewAccount: Boolean,
+        prefetchedPublicProfile: PublicUserProfile? = null,
     ) {
         val repo = communityRepo ?: return
         val uid = user.uid
         try {
             val saved = dao.observeSavedAnime().first()
-            val historyCount = dao.observeHistory().first().size
+            val historySnapshot = dao.observeHistory().first()
+            val historyCount = historySnapshot.size
             val watchingCount = saved.count { it.watchStatus == WatchStatus.WATCHING.name }
             val completedCount = saved.count { it.watchStatus == WatchStatus.COMPLETED.name }
-            val historySnapshot = dao.observeHistory().first()
             val playbackSnapshot = dao.observePlaybackSessions().first()
             val latestWatch = historySnapshot.maxByOrNull { it.watchedAt }
             val totalWatchMinutes = (playbackSnapshot.sumOf {
@@ -681,22 +820,26 @@ class FirestoreSyncCoordinator(
                 repo.saveStoreWallet(migrated)
             }
 
-            // Authoritative public profile hydration — NEVER treat a read error as a missing profile
-            val existingRemoteResult = repo.getOwnPublicProfileOnce()
-            if (existingRemoteResult.isFailure) {
-                val err = existingRemoteResult.exceptionOrNull()
-                provisionFailure(
-                    uid = uid,
-                    stage = ProfileProvisionStage.PUBLIC_PROFILE,
-                    operation = "get_own_public_profile",
-                    error = err ?: IllegalStateException("Public profile read failed"),
-                )
-                _syncState.value = CloudSyncState.Error(
-                    err?.localizedMessage ?: "No se pudo verificar tu perfil en la nube.",
-                )
-                return
+            // Authoritative public profile hydration — reuse pre-fetched probe when available to save a read
+            var existingRemote = if (prefetchedPublicProfile != null) {
+                prefetchedPublicProfile
+            } else {
+                val existingRemoteResult = repo.getOwnPublicProfileOnce()
+                if (existingRemoteResult.isFailure) {
+                    val err = existingRemoteResult.exceptionOrNull()
+                    provisionFailure(
+                        uid = uid,
+                        stage = ProfileProvisionStage.PUBLIC_PROFILE,
+                        operation = "get_own_public_profile",
+                        error = err ?: IllegalStateException("Public profile read failed"),
+                    )
+                    _syncState.value = CloudSyncState.Error(
+                        err?.localizedMessage ?: "No se pudo verificar tu perfil en la nube.",
+                    )
+                    return
+                }
+                existingRemoteResult.getOrNull()
             }
-            var existingRemote = existingRemoteResult.getOrNull()
             if (existingRemote?.publicVisible == false) {
                 val restoreResult = repo.restorePublicVisibilityIfAllowed(uid)
                 if (restoreResult.isSuccess && restoreResult.getOrNull() == true) {
@@ -720,37 +863,57 @@ class FirestoreSyncCoordinator(
             )
             val savedProfile = if (existingRemote != null) {
                 val now = System.currentTimeMillis()
-                // Only update counters and derived genre affinity on sync; never overwrite avatar, banner, frame, audio, or adminIdentity
-                val countsUpdate = mutableMapOf<String, Any>(
-                    "savedCount" to saved.size.toLong(),
-                    "watchingCount" to watchingCount.toLong(),
-                    "completedCount" to completedCount.toLong(),
-                    "watchedEpisodesCount" to historyCount.toLong(),
-                    "recentActivityTitle" to (latestWatch?.animeTitle ?: existingRemote.recentActivityTitle),
-                    "recentActivityDetail" to (latestWatch?.let { "Visto episodio ${it.episodeNumber}" } ?: existingRemote.recentActivityDetail),
-                    "totalWatchMinutes" to totalWatchMinutes.toLong(),
-                    "updatedAtMs" to now,
-                )
                 val genrePayload = computedGenreStats.ifEmpty {
                     com.example.domain.model.GenreAffinityCalculator.sanitizeGenreStats(existingRemote.genreStats)
                 }
-                if (com.example.domain.model.GenreAffinityCalculator.hasMeaningfulDifference(existingRemote.genreStats, genrePayload)) {
-                    countsUpdate["genreStats"] = genrePayload.take(6).map { entry ->
-                        mapOf(
-                            "genre" to entry.genre.take(32),
-                            "count" to entry.count.coerceAtLeast(0),
-                            "percentage" to entry.percentage.coerceIn(0, 100),
+                val candidateSnapshot = PublicProfileCountsSnapshot(
+                    savedCount = saved.size,
+                    watchingCount = watchingCount,
+                    completedCount = completedCount,
+                    watchedEpisodesCount = historyCount,
+                    recentActivityTitle = latestWatch?.animeTitle ?: existingRemote.recentActivityTitle,
+                    recentActivityDetail = latestWatch?.let { "Visto episodio ${it.episodeNumber}" } ?: existingRemote.recentActivityDetail,
+                    totalWatchMinutes = totalWatchMinutes,
+                    genreStats = genrePayload,
+                )
+                val previousSnapshot = PublicProfileCountsSnapshot.fromProfile(existingRemote)
+                var countsUpdated = false
+                if (candidateSnapshot.hasMeaningfulDifference(previousSnapshot)) {
+                    // Only update counters and derived genre affinity when something truly changed
+                    val countsUpdate = mutableMapOf<String, Any>(
+                        "savedCount" to saved.size.toLong(),
+                        "watchingCount" to watchingCount.toLong(),
+                        "completedCount" to completedCount.toLong(),
+                        "watchedEpisodesCount" to historyCount.toLong(),
+                        "recentActivityTitle" to candidateSnapshot.recentActivityTitle,
+                        "recentActivityDetail" to candidateSnapshot.recentActivityDetail,
+                        "totalWatchMinutes" to totalWatchMinutes.toLong(),
+                        "updatedAtMs" to now,
+                    )
+                    if (com.example.domain.model.GenreAffinityCalculator.hasMeaningfulDifference(existingRemote.genreStats, genrePayload)) {
+                        countsUpdate["genreStats"] = genrePayload.take(6).map { entry ->
+                            mapOf(
+                                "genre" to entry.genre.take(32),
+                                "count" to entry.count.coerceAtLeast(0),
+                                "percentage" to entry.percentage.coerceIn(0, 100),
+                            )
+                        }
+                    }
+                    val patchRes = repo.updatePublicProfileFields(uid, countsUpdate)
+                    if (patchRes.isSuccess) {
+                        countsUpdated = true
+                        lastUploadedProfileSnapshot = candidateSnapshot
+                    } else {
+                        provisionFailure(
+                            uid = uid,
+                            stage = ProfileProvisionStage.PUBLIC_PROFILE,
+                            operation = "update_public_profile_counts",
+                            error = patchRes.exceptionOrNull() ?: IllegalStateException("Counts update failed"),
                         )
                     }
-                }
-                val patchRes = repo.updatePublicProfileFields(uid, countsUpdate)
-                if (patchRes.isFailure) {
-                    provisionFailure(
-                        uid = uid,
-                        stage = ProfileProvisionStage.PUBLIC_PROFILE,
-                        operation = "update_public_profile_counts",
-                        error = patchRes.exceptionOrNull() ?: IllegalStateException("Counts update failed"),
-                    )
+                } else {
+                    lastUploadedProfileSnapshot = previousSnapshot
+                    telemetry.recordSkippedProfileUpdate()
                 }
                 val provisionRes = repo.ensurePublicProfileProvisioned(existingRemote)
                 if (provisionRes.isSuccess) {
@@ -782,8 +945,9 @@ class FirestoreSyncCoordinator(
                     recentActivityDetail = latestWatch?.let { "Visto episodio ${it.episodeNumber}" }
                         ?: existingRemote.recentActivityDetail,
                     totalWatchMinutes = totalWatchMinutes,
-                    updatedAtMs = if (patchRes.isSuccess) now else existingRemote.updatedAtMs,
+                    updatedAtMs = if (countsUpdated) now else existingRemote.updatedAtMs,
                 )
+                cachedOwnPublicProfile = hydrated
                 // Keep local copy synchronized with server-authoritative profile (including adminIdentity)
                 val localProfile = preferences.localProfileFlowFor(uid).first()
                 val authoritative = if (existingRemote.updatedAtMs >= localProfile.updatedAtMs) {
@@ -1074,6 +1238,7 @@ class FirestoreSyncCoordinator(
                 .collect { delta ->
                     delta.upserts.forEach { doc ->
                         val remoteEntity = doc.toRoomEntity()
+                        knownRemoteTombstoneKeys = knownRemoteTombstoneKeys + remoteEntity.tombstoneKey
                         val localTombstone = dao.getSyncTombstone(remoteEntity.tombstoneKey)
                         if (localTombstone == null || remoteEntity.deletedAtMs > localTombstone.deletedAtMs) {
                             dao.upsertSyncTombstone(remoteEntity)
@@ -1092,6 +1257,9 @@ class FirestoreSyncCoordinator(
                                 }
                             }
                         }
+                    }
+                    if (delta.removedKeys.isNotEmpty()) {
+                        knownRemoteTombstoneKeys = knownRemoteTombstoneKeys - delta.removedKeys.toSet()
                     }
                 }
         }
@@ -1162,139 +1330,231 @@ class FirestoreSyncCoordinator(
         )
     }
 
-    private fun enqueuePendingFullSyncAsync(uid: String) {
-        if (activeUid != null && activeUid != uid) return
-        scope.launch {
-            if (preferences.isAccountDeletionPending(uid)) return@launch
-            preferences.enqueuePendingCloudSync(uid)
-            drainPendingCloudSync(uid)
-        }
-    }
+    private suspend fun flushPendingSyncInternal(
+        uid: String,
+        reason: String,
+    ): Result<Int> {
+        if (auth.currentUser?.uid != uid) return Result.success(0)
+        if (preferences.isAccountDeletionPending(uid)) return Result.success(0)
+        return flushMutex.withLock {
+            if (auth.currentUser?.uid != uid) return@withLock Result.success(0)
+            if (preferences.isAccountDeletionPending(uid)) return@withLock Result.success(0)
 
-    private suspend fun drainPendingCloudSync(uid: String) {
-        if (auth.currentUser?.uid != uid) return
-        if (preferences.isAccountDeletionPending(uid)) return
-        sessionMutex.withLock {
-            if (preferences.isAccountDeletionPending(uid)) return@withLock
-            if (uid !in preferences.getPendingCloudSyncUids()) return@withLock
-            val user = auth.currentUser ?: return@withLock
-            val result = runCatching {
-                performInitialMerge(
-                    user = user,
-                    pushLocalData = true,
-                    isGuestOnboardingNewAccount = false,
-                )
+            val snapshot = queueMutex.withLock {
+                ensureQueueLoadedLocked(uid)
+                pendingQueue
             }
-            if (result.isSuccess) {
-                preferences.removePendingCloudSync(uid)
-                _syncState.value = CloudSyncState.Synced(
-                    lastSyncedAtMs = System.currentTimeMillis(),
-                    syncedItemsCount = dao.observeSavedAnime().first().size,
-                )
-            } else {
-                val error = result.exceptionOrNull()
-                _syncState.value = CloudSyncState.Error(
-                    error?.localizedMessage ?: "La sincronización pendiente será reintentada.",
-                )
+            if (snapshot.isEmpty) {
+                return@withLock Result.success(0)
             }
-        }
-    }
 
-    private suspend fun syncPublicProfileActivityOnly(uid: String) {
-        if (preferences.isAccountDeletionPending(uid)) return
-        val repo = communityRepo ?: return
-        val profile = repo.getOwnPublicProfileOnce().getOrNull() ?: return
-        syncPublicProfileCountsOnly(uid, repo, profile)
-    }
+            Log.d("FirestoreSync", "Flushing ${snapshot.totalPendingCount} dirty keys (reason=$reason)")
+            try {
+                var totalCommittedOps = 0
 
-    fun pushSavedAnimeAsync(entity: SavedAnimeEntity) {
-        val user = auth.currentUser ?: return
-        scope.launch {
-            if (preferences.isAccountDeletionPending(user.uid)) return@launch
-            val privateResult = firestoreRepo.upsertSavedAnime(entity)
-            firestoreRepo.deleteSyncTombstone(SyncTombstoneEntity.TYPE_SAVED_ANIME, entity.slug)
-            if (privateResult.isFailure) enqueuePendingFullSyncAsync(user.uid)
-            communityRepo?.let { repo ->
-                val profile = repo.getOwnPublicProfileOnce().getOrNull()
-                if (profile != null) {
-                    val publicResult = repo.upsertPublicLibraryItemIfVisible(
-                        entity = entity,
-                        showPublicLibrary = profile.showPublicLibrary,
-                        visibleStatuses = profile.visibleStatuses,
-                    )
-                    if (publicResult.isFailure) enqueuePendingFullSyncAsync(user.uid)
-                    syncPublicProfileCountsOnly(user.uid, repo, profile)
+                if (snapshot.clearSavedAnimePending) {
+                    firestoreRepo.clearSavedAnime().getOrThrow()
+                    knownRemoteSavedSlugs = emptySet()
                 }
-            }
-        }
-    }
-
-    fun deleteSavedAnimeAsync(slug: String, deletedAtMs: Long = System.currentTimeMillis()) {
-        val user = auth.currentUser ?: return
-        scope.launch {
-            if (preferences.isAccountDeletionPending(user.uid)) return@launch
-            val tombstone = SyncTombstoneEntity(
-                tombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, slug),
-                entityType = SyncTombstoneEntity.TYPE_SAVED_ANIME,
-                entityKey = slug,
-                deletedAtMs = deletedAtMs,
-            )
-            val tombstoneResult = firestoreRepo.upsertSyncTombstone(tombstone)
-            val privateResult = firestoreRepo.deleteSavedAnime(slug)
-            if (tombstoneResult.isFailure || privateResult.isFailure) enqueuePendingFullSyncAsync(user.uid)
-            communityRepo?.let { repo ->
-                repo.deletePublicLibraryItem(slug)
-                val profile = repo.getOwnPublicProfileOnce().getOrNull()
-                if (profile != null) {
-                    syncPublicProfileCountsOnly(user.uid, repo, profile)
+                if (snapshot.clearHistoryPending) {
+                    firestoreRepo.clearWatchHistoryAndSessions().getOrThrow()
+                    knownRemoteHistoryKeys = emptySet()
+                    knownRemoteSessionKeys = emptySet()
                 }
-            }
-        }
-    }
 
-    fun clearSavedAnimeAsync(
-        deletedSlugs: List<String> = emptyList(),
-        deletedAtMs: Long = System.currentTimeMillis(),
-    ) {
-        val user = auth.currentUser ?: return
-        scope.launch {
-            if (preferences.isAccountDeletionPending(user.uid)) return@launch
-            var anyTombstoneFailure = false
-            deletedSlugs.forEach { slug ->
-                val res = firestoreRepo.upsertSyncTombstone(
-                    SyncTombstoneEntity(
-                        tombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, slug),
+                val savedLocalBySlug = if (snapshot.savedUpserts.isNotEmpty() || snapshot.publicLibraryUpserts.isNotEmpty() || snapshot.publicProfileCountsDirty) {
+                    dao.observeSavedAnime().first().associateBy { it.slug }
+                } else {
+                    emptyMap()
+                }
+                val historyLocalByKey = if (snapshot.historyUpserts.isNotEmpty() || snapshot.publicProfileCountsDirty) {
+                    dao.observeHistory().first().associateBy { it.key }
+                } else {
+                    emptyMap()
+                }
+                val sessionsLocalByKey = if (snapshot.sessionKeys.isNotEmpty() || snapshot.publicProfileCountsDirty) {
+                    dao.observePlaybackSessions().first().associateBy {
+                        PlaybackSessionDoc.deterministicSessionKey(it.slug, it.episodeNumber, it.startedAtMs)
+                    }
+                } else {
+                    emptyMap()
+                }
+
+                val batchOps = mutableListOf<FirestoreBatchOp>()
+                val upsertedSavedSlugs = mutableSetOf<String>()
+                val deletedSavedSlugs = mutableSetOf<String>()
+                val upsertedHistoryKeys = mutableSetOf<String>()
+                val deletedHistoryKeys = mutableSetOf<String>()
+                val upsertedSessionKeys = mutableSetOf<String>()
+                val upsertedTombstoneKeys = mutableSetOf<String>()
+                val deletedTombstoneKeys = mutableSetOf<String>()
+
+                snapshot.savedDeletes.forEach { (slug, deletedAtMs) ->
+                    val tombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, slug)
+                    val tombstone = SyncTombstoneEntity(
+                        tombstoneKey = tombstoneKey,
                         entityType = SyncTombstoneEntity.TYPE_SAVED_ANIME,
                         entityKey = slug,
                         deletedAtMs = deletedAtMs,
-                    ),
-                )
-                if (res.isFailure) anyTombstoneFailure = true
-            }
-            val privateResult = firestoreRepo.clearSavedAnime()
-            if (anyTombstoneFailure || privateResult.isFailure) enqueuePendingFullSyncAsync(user.uid)
-            communityRepo?.let { repo ->
-                val profile = repo.getOwnPublicProfileOnce().getOrNull()
-                if (profile != null) {
-                    repo.syncFullPublicLibrary(
-                        savedAnime = emptyList(),
-                        showPublicLibrary = false,
-                        visibleStatuses = profile.visibleStatuses,
                     )
-                    syncPublicProfileCountsOnly(user.uid, repo, profile)
+                    batchOps.add(FirestoreBatchOp.UpsertTombstone(tombstone, knownExists = tombstoneKey in knownRemoteTombstoneKeys))
+                    batchOps.add(FirestoreBatchOp.DeleteSaved(slug))
+                    upsertedTombstoneKeys += tombstoneKey
+                    deletedSavedSlugs += slug
                 }
+
+                snapshot.savedUpserts.forEach { slug ->
+                    val entity = savedLocalBySlug[slug] ?: return@forEach
+                    batchOps.add(FirestoreBatchOp.UpsertSaved(entity, knownExists = slug in knownRemoteSavedSlugs))
+                    upsertedSavedSlugs += slug
+                }
+
+                snapshot.historyDeletes.forEach { (entryKey, deletedAtMs) ->
+                    val tombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, entryKey)
+                    val tombstone = SyncTombstoneEntity(
+                        tombstoneKey = tombstoneKey,
+                        entityType = SyncTombstoneEntity.TYPE_WATCH_HISTORY,
+                        entityKey = entryKey,
+                        deletedAtMs = deletedAtMs,
+                    )
+                    batchOps.add(FirestoreBatchOp.UpsertTombstone(tombstone, knownExists = tombstoneKey in knownRemoteTombstoneKeys))
+                    batchOps.add(FirestoreBatchOp.DeleteHistory(entryKey))
+                    upsertedTombstoneKeys += tombstoneKey
+                    deletedHistoryKeys += entryKey
+                }
+
+                snapshot.historyUpserts.forEach { entryKey ->
+                    val entity = historyLocalByKey[entryKey] ?: return@forEach
+                    batchOps.add(FirestoreBatchOp.UpsertHistory(entity, knownExists = entryKey in knownRemoteHistoryKeys))
+                    upsertedHistoryKeys += entryKey
+                }
+
+                snapshot.sessionKeys.forEach { sessionKey ->
+                    val entity = sessionsLocalByKey[sessionKey] ?: return@forEach
+                    if (entity.watchedDurationMs > 0L) {
+                        batchOps.add(FirestoreBatchOp.UpsertSession(entity, knownExists = sessionKey in knownRemoteSessionKeys))
+                        upsertedSessionKeys += sessionKey
+                    }
+                }
+
+                snapshot.tombstoneDeletes.forEach { tombstoneKey ->
+                    val parts = tombstoneKey.split("::", limit = 2)
+                    if (parts.size == 2) {
+                        batchOps.add(FirestoreBatchOp.DeleteTombstone(parts[0], parts[1]))
+                        deletedTombstoneKeys += tombstoneKey
+                    }
+                }
+
+                val profileForPublic = if (communityRepo != null &&
+                    (snapshot.publicLibraryUpserts.isNotEmpty() || snapshot.publicLibraryDeletes.isNotEmpty() || snapshot.publicProfileCountsDirty)
+                ) {
+                    cachedOwnPublicProfile ?: communityRepo.getOwnPublicProfileOnce().getOrNull()?.also {
+                        cachedOwnPublicProfile = it
+                    }
+                } else {
+                    null
+                }
+
+                if (profileForPublic != null) {
+                    snapshot.publicLibraryDeletes.forEach { slug ->
+                        batchOps.add(FirestoreBatchOp.DeletePublicLibrary(slug))
+                    }
+                    snapshot.publicLibraryUpserts.forEach { slug ->
+                        val entity = savedLocalBySlug[slug] ?: return@forEach
+                        val isVisible = profileForPublic.showPublicLibrary &&
+                            profileForPublic.visibleStatuses.any { it.name == entity.watchStatus }
+                        if (isVisible) {
+                            batchOps.add(FirestoreBatchOp.UpsertPublicLibrary(entity, knownExists = slug in knownRemoteSavedSlugs))
+                        } else if (slug in knownRemoteSavedSlugs) {
+                            batchOps.add(FirestoreBatchOp.DeletePublicLibrary(slug))
+                        }
+                    }
+                }
+
+                if (batchOps.isNotEmpty()) {
+                    firestoreRepo.commitBatchOperations(batchOps).getOrThrow()
+                    totalCommittedOps += batchOps.size
+                    telemetry.recordCommittedBatch(batchOps.size)
+                }
+
+                knownRemoteSavedSlugs = (knownRemoteSavedSlugs - deletedSavedSlugs) + upsertedSavedSlugs
+                knownRemoteHistoryKeys = (knownRemoteHistoryKeys - deletedHistoryKeys) + upsertedHistoryKeys
+                knownRemoteSessionKeys = knownRemoteSessionKeys + upsertedSessionKeys
+                knownRemoteTombstoneKeys = (knownRemoteTombstoneKeys - deletedTombstoneKeys) + upsertedTombstoneKeys
+
+                if (snapshot.settingsDirty) {
+                    val user = auth.currentUser
+                    if (user != null) {
+                        val settings = preferences.settingsFlow.first()
+                        val updatedAt = preferences.getSettingsUpdatedAtMs().coerceAtLeast(System.currentTimeMillis())
+                        firestoreRepo.upsertUserProfile(user, settings, updatedAt).getOrThrow()
+                        totalCommittedOps += 1
+                    }
+                }
+
+                if (snapshot.publicProfileCountsDirty && communityRepo != null && profileForPublic != null) {
+                    val updated = syncPublicProfileCountsIfChanged(
+                        uid = uid,
+                        repo = communityRepo,
+                        profile = profileForPublic,
+                        saved = savedLocalBySlug.values.toList(),
+                        history = historyLocalByKey.values.toList(),
+                        sessions = sessionsLocalByKey.values.toList(),
+                    )
+                    if (updated) totalCommittedOps += 1
+                }
+
+                queueMutex.withLock {
+                    // Remove only the keys that were included in this flushed snapshot (preserve concurrent edits).
+                    val current = pendingQueue
+                    val remaining = PendingSyncQueueSnapshot(
+                        savedUpserts = current.savedUpserts - snapshot.savedUpserts,
+                        savedDeletes = current.savedDeletes.filter { (k, v) -> snapshot.savedDeletes[k] != v },
+                        historyUpserts = current.historyUpserts - snapshot.historyUpserts,
+                        historyDeletes = current.historyDeletes.filter { (k, v) -> snapshot.historyDeletes[k] != v },
+                        sessionKeys = current.sessionKeys - snapshot.sessionKeys,
+                        tombstoneDeletes = current.tombstoneDeletes - snapshot.tombstoneDeletes,
+                        publicLibraryUpserts = current.publicLibraryUpserts - snapshot.publicLibraryUpserts,
+                        publicLibraryDeletes = current.publicLibraryDeletes - snapshot.publicLibraryDeletes,
+                        publicProfileCountsDirty = current.publicProfileCountsDirty && current.lastEnqueuedAtMs > snapshot.lastEnqueuedAtMs,
+                        settingsDirty = current.settingsDirty && current.lastEnqueuedAtMs > snapshot.lastEnqueuedAtMs,
+                        clearSavedAnimePending = false,
+                        clearHistoryPending = false,
+                        lastEnqueuedAtMs = if (current.lastEnqueuedAtMs > snapshot.lastEnqueuedAtMs) current.lastEnqueuedAtMs else 0L,
+                    )
+                    pendingQueue = remaining
+                    _pendingSyncCount.value = remaining.totalPendingCount
+                    preferences.savePendingSyncQueueJson(uid, if (remaining.isEmpty) "" else remaining.encode())
+                }
+
+                val now = System.currentTimeMillis()
+                _lastSyncedAtMs.value = now
+                if (_syncState.value is CloudSyncState.Error || _syncState.value is CloudSyncState.Synced) {
+                    _syncState.value = CloudSyncState.Synced(
+                        lastSyncedAtMs = now,
+                        syncedItemsCount = savedLocalBySlug.size,
+                    )
+                }
+                Result.success(totalCommittedOps)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _syncState.value = CloudSyncState.Error(
+                    e.localizedMessage ?: "Sincronización pendiente; se reintentará al recuperar conexión.",
+                )
+                Result.failure(e)
             }
         }
     }
 
-    private suspend fun syncPublicProfileCountsOnly(
+    private suspend fun syncPublicProfileCountsIfChanged(
         uid: String,
         repo: CommunityProfileRepository,
         profile: PublicUserProfile,
-    ) {
-        val saved = dao.observeSavedAnime().first()
-        val history = dao.observeHistory().first()
-        val sessions = dao.observePlaybackSessions().first()
+        saved: List<SavedAnimeEntity>,
+        history: List<WatchHistoryEntity>,
+        sessions: List<PlaybackSessionEntity>,
+    ): Boolean {
         val latestWatch = history.maxByOrNull { it.watchedAt }
         val totalWatchMinutes = (sessions.sumOf { it.watchedDurationMs.coerceAtLeast(0L) } / 60_000L)
             .toInt()
@@ -1306,19 +1566,37 @@ class FirestoreSyncCoordinator(
             genresMap = genresMap,
             pinnedSlugs = profile.pinnedFavorites.map { it.slug }.toSet(),
         )
+        val genrePayload = computedGenres.ifEmpty {
+            com.example.domain.model.GenreAffinityCalculator.sanitizeGenreStats(profile.genreStats)
+        }
+        val candidateSnapshot = PublicProfileCountsSnapshot(
+            savedCount = saved.size,
+            watchingCount = saved.count { it.watchStatus == WatchStatus.WATCHING.name },
+            completedCount = saved.count { it.watchStatus == WatchStatus.COMPLETED.name },
+            watchedEpisodesCount = history.size,
+            recentActivityTitle = latestWatch?.animeTitle ?: profile.recentActivityTitle,
+            recentActivityDetail = latestWatch?.let { "Visto episodio ${it.episodeNumber}" } ?: profile.recentActivityDetail,
+            totalWatchMinutes = totalWatchMinutes,
+            genreStats = genrePayload,
+        )
+        val previousSnapshot = lastUploadedProfileSnapshot ?: PublicProfileCountsSnapshot.fromProfile(profile)
+        if (!candidateSnapshot.hasMeaningfulDifference(previousSnapshot)) {
+            telemetry.recordSkippedProfileUpdate()
+            return false
+        }
+
         val fields = mutableMapOf<String, Any>(
-            "savedCount" to saved.size.toLong(),
-            "watchingCount" to saved.count { it.watchStatus == WatchStatus.WATCHING.name }.toLong(),
-            "completedCount" to saved.count { it.watchStatus == WatchStatus.COMPLETED.name }.toLong(),
-            "watchedEpisodesCount" to history.size.toLong(),
-            "recentActivityTitle" to (latestWatch?.animeTitle ?: profile.recentActivityTitle),
-            "recentActivityDetail" to (latestWatch?.let { "Visto episodio ${it.episodeNumber}" }
-                ?: profile.recentActivityDetail),
-            "totalWatchMinutes" to totalWatchMinutes.toLong(),
+            "savedCount" to candidateSnapshot.savedCount.toLong(),
+            "watchingCount" to candidateSnapshot.watchingCount.toLong(),
+            "completedCount" to candidateSnapshot.completedCount.toLong(),
+            "watchedEpisodesCount" to candidateSnapshot.watchedEpisodesCount.toLong(),
+            "recentActivityTitle" to candidateSnapshot.recentActivityTitle,
+            "recentActivityDetail" to candidateSnapshot.recentActivityDetail,
+            "totalWatchMinutes" to candidateSnapshot.totalWatchMinutes.toLong(),
             "updatedAtMs" to System.currentTimeMillis(),
         )
-        if (computedGenres.isNotEmpty() || com.example.domain.model.GenreAffinityCalculator.hasMeaningfulDifference(profile.genreStats, emptyList())) {
-            fields["genreStats"] = computedGenres.take(6).map { entry ->
+        if (com.example.domain.model.GenreAffinityCalculator.hasMeaningfulDifference(previousSnapshot.genreStats, genrePayload)) {
+            fields["genreStats"] = genrePayload.take(6).map { entry ->
                 mapOf(
                     "genre" to entry.genre.take(32),
                     "count" to entry.count.coerceAtLeast(0),
@@ -1326,30 +1604,84 @@ class FirestoreSyncCoordinator(
                 )
             }
         }
-        val res = repo.updatePublicProfileFields(
-            userId = uid,
-            fields = fields,
-        )
-        if (res.isFailure) {
+        val res = repo.updatePublicProfileFields(userId = uid, fields = fields)
+        if (res.isSuccess) {
+            lastUploadedProfileSnapshot = candidateSnapshot
+            cachedOwnPublicProfile = profile.copy(
+                savedCount = candidateSnapshot.savedCount,
+                watchingCount = candidateSnapshot.watchingCount,
+                completedCount = candidateSnapshot.completedCount,
+                watchedEpisodesCount = candidateSnapshot.watchedEpisodesCount,
+                recentActivityTitle = candidateSnapshot.recentActivityTitle,
+                recentActivityDetail = candidateSnapshot.recentActivityDetail,
+                totalWatchMinutes = candidateSnapshot.totalWatchMinutes,
+                genreStats = genrePayload,
+            )
+            return true
+        } else {
             provisionFailure(
                 uid = uid,
                 stage = ProfileProvisionStage.PUBLIC_PROFILE,
                 operation = "update_profile_counts_after_activity",
                 error = res.exceptionOrNull() ?: IllegalStateException("Profile counts update failed"),
             )
+            throw res.exceptionOrNull() ?: IllegalStateException("Profile counts update failed")
         }
     }
 
-    fun pushWatchHistoryAsync(entity: WatchHistoryEntity) {
+    private fun enqueuePendingFullSyncAsync(uid: String) {
+        if (activeUid != null && activeUid != uid) return
+        scope.launch {
+            if (preferences.isAccountDeletionPending(uid)) return@launch
+            preferences.enqueuePendingCloudSync(uid)
+            flushPendingSyncInternal(uid = uid, reason = "retry")
+        }
+    }
+
+    fun pushSavedAnimeAsync(entity: SavedAnimeEntity, hadTombstone: Boolean = false) {
+        val user = auth.currentUser ?: return
+        scope.launch {
+            if (preferences.isAccountDeletionPending(user.uid)) return@launch
+            val tombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, entity.slug)
+            val clearTombstone = hadTombstone || tombstoneKey in knownRemoteTombstoneKeys
+            if (!clearTombstone) telemetry.recordSkippedTombstoneDelete()
+            updateQueue(user.uid) { q ->
+                q.enqueueSavedUpsert(slug = entity.slug, clearTombstone = clearTombstone)
+            }
+        }
+    }
+
+    fun deleteSavedAnimeAsync(slug: String, deletedAtMs: Long = System.currentTimeMillis()) {
+        val user = auth.currentUser ?: return
+        scope.launch {
+            if (preferences.isAccountDeletionPending(user.uid)) return@launch
+            updateQueue(user.uid) { q -> q.enqueueSavedDelete(slug = slug, deletedAtMs = deletedAtMs) }
+            flushPendingSyncInternal(uid = user.uid, reason = "delete_saved")
+        }
+    }
+
+    fun clearSavedAnimeAsync(
+        deletedSlugs: List<String> = emptyList(),
+        deletedAtMs: Long = System.currentTimeMillis(),
+    ) {
+        val user = auth.currentUser ?: return
+        scope.launch {
+            if (preferences.isAccountDeletionPending(user.uid)) return@launch
+            updateQueue(user.uid) { q -> q.enqueueClearSavedAnime(deletedSlugs = deletedSlugs, deletedAtMs = deletedAtMs) }
+            flushPendingSyncInternal(uid = user.uid, reason = "clear_saved")
+        }
+    }
+
+    fun pushWatchHistoryAsync(entity: WatchHistoryEntity, hadTombstone: Boolean = false) {
         val uid = auth.currentUser?.uid ?: return
         scope.launch {
             if (preferences.isAccountDeletionPending(uid)) return@launch
-            val result = firestoreRepo.upsertWatchHistory(entity)
-            firestoreRepo.deleteSyncTombstone(SyncTombstoneEntity.TYPE_WATCH_HISTORY, entity.key)
-            if (result.isFailure) {
-                enqueuePendingFullSyncAsync(uid)
-            } else {
-                syncPublicProfileActivityOnly(uid)
+            telemetry.recordEnqueuedTick()
+            val tombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, entity.key)
+            val clearTombstone = hadTombstone || tombstoneKey in knownRemoteTombstoneKeys
+            if (!clearTombstone) telemetry.recordSkippedTombstoneDelete()
+            updateQueue(uid) { q ->
+                q.enqueueHistoryUpsert(entryKey = entity.key, clearTombstone = clearTombstone)
             }
         }
     }
@@ -1358,17 +1690,8 @@ class FirestoreSyncCoordinator(
         val uid = auth.currentUser?.uid ?: return
         scope.launch {
             if (preferences.isAccountDeletionPending(uid)) return@launch
-            val tombstoneResult = firestoreRepo.upsertSyncTombstone(
-                SyncTombstoneEntity(
-                    tombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, entryKey),
-                    entityType = SyncTombstoneEntity.TYPE_WATCH_HISTORY,
-                    entityKey = entryKey,
-                    deletedAtMs = deletedAtMs,
-                ),
-            )
-            val result = firestoreRepo.deleteWatchHistory(entryKey)
-            if (tombstoneResult.isFailure || result.isFailure) enqueuePendingFullSyncAsync(uid)
-            else syncPublicProfileActivityOnly(uid)
+            updateQueue(uid) { q -> q.enqueueHistoryDelete(entryKey = entryKey, deletedAtMs = deletedAtMs) }
+            flushPendingSyncInternal(uid = uid, reason = "delete_history")
         }
     }
 
@@ -1379,35 +1702,22 @@ class FirestoreSyncCoordinator(
         val uid = auth.currentUser?.uid ?: return
         scope.launch {
             if (preferences.isAccountDeletionPending(uid)) return@launch
-            var anyTombstoneFailure = false
-            deletedKeys.forEach { entryKey ->
-                val res = firestoreRepo.upsertSyncTombstone(
-                    SyncTombstoneEntity(
-                        tombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, entryKey),
-                        entityType = SyncTombstoneEntity.TYPE_WATCH_HISTORY,
-                        entityKey = entryKey,
-                        deletedAtMs = deletedAtMs,
-                    ),
-                )
-                if (res.isFailure) anyTombstoneFailure = true
-            }
-            val result = firestoreRepo.clearWatchHistoryAndSessions()
-            if (anyTombstoneFailure || result.isFailure) enqueuePendingFullSyncAsync(uid)
-            else syncPublicProfileActivityOnly(uid)
+            updateQueue(uid) { q -> q.enqueueClearHistory(deletedKeys = deletedKeys, deletedAtMs = deletedAtMs) }
+            flushPendingSyncInternal(uid = uid, reason = "clear_history")
         }
     }
 
     fun pushPlaybackSessionAsync(entity: PlaybackSessionEntity) {
         val uid = auth.currentUser?.uid ?: return
         if (entity.watchedDurationMs <= 0L) return
+        val sessionKey = PlaybackSessionDoc.deterministicSessionKey(
+            slug = entity.slug,
+            episodeNumber = entity.episodeNumber,
+            startedAtMs = entity.startedAtMs,
+        )
         scope.launch {
             if (preferences.isAccountDeletionPending(uid)) return@launch
-            val result = firestoreRepo.upsertPlaybackSession(entity)
-            if (result.isFailure) {
-                enqueuePendingFullSyncAsync(uid)
-            } else {
-                syncPublicProfileActivityOnly(uid)
-            }
+            updateQueue(uid) { q -> q.enqueuePlaybackSession(sessionKey = sessionKey) }
         }
     }
 
@@ -1450,10 +1760,7 @@ class FirestoreSyncCoordinator(
         val user = auth.currentUser ?: return
         scope.launch {
             if (preferences.isAccountDeletionPending(user.uid)) return@launch
-            val settings = preferences.settingsFlow.first()
-            val updatedAt = preferences.getSettingsUpdatedAtMs().coerceAtLeast(System.currentTimeMillis())
-            val result = firestoreRepo.upsertUserProfile(user, settings, updatedAt)
-            if (result.isFailure) enqueuePendingFullSyncAsync(user.uid)
+            updateQueue(user.uid) { q -> q.enqueueSettings() }
         }
     }
 }

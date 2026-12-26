@@ -109,7 +109,7 @@ fun SettingsScreen(
     onBack: (() -> Unit)? = null,
     onOpenAppearanceStudio: (() -> Unit)? = null,
     onOpenDexModeSettings: (() -> Unit)? = null,
-    dexModeSubtitle: String = "Cambiar ahora al entorno de escritorio",
+    dexModeSubtitle: String? = null,
     onOpenRedeemCode: (() -> Unit)? = null,
     onOpenSupportReport: (() -> Unit)? = null,
     onOpenEconomyHub: (() -> Unit)? = null,
@@ -195,17 +195,17 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 StatPillCard(
-                    label = "Estilo",
+                    label = stringResource(R.string.settings_stat_style),
                     value = preset.displayName,
                     modifier = Modifier.weight(1f),
                 )
                 StatPillCard(
-                    label = "Mi Lista",
-                    value = "${stats.savedTitlesCount} títulos",
+                    label = stringResource(R.string.settings_stat_list),
+                    value = stringResource(R.string.settings_stat_titles_count, stats.savedTitlesCount),
                     modifier = Modifier.weight(1f),
                 )
                 StatPillCard(
-                    label = "Fuente",
+                    label = stringResource(R.string.settings_stat_source),
                     value = "${settings.preferredServer} • ${settings.preferredAudio.name}",
                     modifier = Modifier.weight(1f),
                 )
@@ -232,7 +232,11 @@ fun SettingsScreen(
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        text = "Scraper Nuxt SSR activo (${settings.baseUrl.removePrefix("https://")}) • ${settings.userAgentProfile.label}",
+                        text = stringResource(
+                            R.string.settings_scraper_banner,
+                            settings.baseUrl.removePrefix("https://"),
+                            settings.userAgentProfile.label,
+                        ),
                         style = MaterialTheme.typography.labelMedium,
                         color = KoriPalette.TextPrimary,
                     )
@@ -329,9 +333,9 @@ fun SettingsScreen(
                 }
             } else {
                 val syncLabel = when (val st = cloudSyncState) {
-                    CloudSyncState.Idle -> "Conectado"
-                    CloudSyncState.Syncing -> "Sincronizando con la nube…"
-                    is CloudSyncState.Synced -> "Sincronizado • ${st.syncedItemsCount} en Mi Lista"
+                    CloudSyncState.Idle -> stringResource(R.string.settings_sync_idle)
+                    CloudSyncState.Syncing -> stringResource(R.string.settings_sync_running)
+                    is CloudSyncState.Synced -> stringResource(R.string.settings_sync_done, st.syncedItemsCount)
                     is CloudSyncState.Error -> st.message
                 }
                 val isSyncError = cloudSyncState is CloudSyncState.Error
@@ -371,7 +375,7 @@ fun SettingsScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = activeUser.email ?: "Sesión de Google activa",
+                                    text = activeUser.email ?: stringResource(R.string.settings_google_active),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = KoriPalette.TextSecondary,
                                     maxLines = 1,
@@ -429,7 +433,7 @@ fun SettingsScreen(
                                         afterFirebaseSignOut = { viewModel.finishSignOutCleanup() },
                                         onSignOutFailure = { error ->
                                             settingsAuthError = error.localizedMessage
-                                                ?: "No se pudo cerrar la sesión."
+                                                ?: context.getString(R.string.settings_sign_out_error)
                                             scope.launch { viewModel.markSignOutFailed() }
                                         },
                                         onSignOutComplete = {
@@ -475,7 +479,7 @@ fun SettingsScreen(
                     SettingsMenuRow(
                         icon = Icons.Rounded.Palette,
                         badgeTint = KoriPalette.BadgeCyan,
-                        title = "Apariencia y estilos",
+                        title = stringResource(R.string.appearance_studio_title),
                         subtitle = "${preset.style.displayName} • ${preset.palette.displayName} • ${preset.resolvedModeLabel}",
                         tag = "settings_appearance",
                         onClick = { onOpenAppearanceStudio?.invoke() },
@@ -485,8 +489,8 @@ fun SettingsScreen(
                         SettingsMenuRow(
                             icon = Icons.Rounded.Tv,
                             badgeTint = KoriPalette.BadgeBlue,
-                            title = "Modo DeX",
-                            subtitle = dexModeSubtitle,
+                            title = stringResource(R.string.settings_dex_title),
+                            subtitle = dexModeSubtitle ?: stringResource(R.string.settings_dex_default_subtitle),
                             tag = "settings_dex_mode",
                             onClick = onOpenDexModeSettings,
                         )
@@ -495,8 +499,14 @@ fun SettingsScreen(
                     SettingsMenuRow(
                         icon = Icons.Rounded.GridView,
                         badgeTint = KoriPalette.BadgePurple,
-                        title = "Diseño y cuadrícula",
-                        subtitle = "Inmersivo • ${if (settings.compactGrid) "Compacta (2 col.)" else "Amplia (2 col.)"} • Adaptativo",
+                        title = stringResource(R.string.settings_layout_title),
+                        subtitle = stringResource(
+                            R.string.settings_layout_subtitle,
+                            stringResource(
+                                if (settings.compactGrid) R.string.settings_layout_compact_short
+                                else R.string.settings_layout_wide_short,
+                            ),
+                        ),
                         tag = "settings_layout",
                         onClick = { activeSheet = SettingsSheetType.LAYOUT },
                     )
@@ -504,8 +514,8 @@ fun SettingsScreen(
                     SettingsMenuRow(
                         icon = Icons.Rounded.Memory,
                         badgeTint = KoriPalette.BadgeAmber,
-                        title = "Red y scraper animeav1",
-                        subtitle = "${settings.userAgentProfile.label} • CookieJar • Reintentos",
+                        title = stringResource(R.string.settings_scraper_title),
+                        subtitle = stringResource(R.string.settings_scraper_subtitle, settings.userAgentProfile.label),
                         tag = "settings_scraper",
                         onClick = { activeSheet = SettingsSheetType.SCRAPER },
                     )
@@ -513,8 +523,13 @@ fun SettingsScreen(
                     SettingsMenuRow(
                         icon = Icons.Rounded.PlayCircleOutline,
                         badgeTint = KoriPalette.BadgeBlue,
-                        title = "Reproductor y fuentes",
-                        subtitle = "Salto ${settings.seekSeconds}s • ${settings.preferredAudio.name} • ${settings.preferredServer}",
+                        title = stringResource(R.string.settings_player_title),
+                        subtitle = stringResource(
+                            R.string.settings_player_subtitle,
+                            settings.seekSeconds,
+                            settings.preferredAudio.name,
+                            settings.preferredServer,
+                        ),
                         tag = "settings_player",
                         onClick = { activeSheet = SettingsSheetType.PLAYER },
                     )
@@ -522,8 +537,13 @@ fun SettingsScreen(
                     SettingsMenuRow(
                         icon = Icons.Rounded.AutoAwesome,
                         badgeTint = KoriPalette.BadgeEmerald,
-                        title = "Mi Lista y datos",
-                        subtitle = "${stats.watchingCount} viendo • ${stats.planToWatchCount} pendientes • ${stats.completedTitlesCount} completos",
+                        title = stringResource(R.string.settings_library_title),
+                        subtitle = stringResource(
+                            R.string.settings_library_subtitle,
+                            stats.watchingCount,
+                            stats.planToWatchCount,
+                            stats.completedTitlesCount,
+                        ),
                         tag = "settings_library",
                         onClick = { activeSheet = SettingsSheetType.LIBRARY },
                     )
@@ -531,8 +551,13 @@ fun SettingsScreen(
                     SettingsMenuRow(
                         icon = Icons.Rounded.Shield,
                         badgeTint = KoriPalette.BadgeTeal,
-                        title = "Sistema, salud y caché",
-                        subtitle = "CPU ${String.format("%.0f", runtimeMetrics.cpuUsagePercent)}% • RAM ${String.format("%.0f", runtimeMetrics.heapUsedMb)} MB • Caché ${String.format("%.1f", cacheSizeMb)} MB",
+                        title = stringResource(R.string.settings_cache_title),
+                        subtitle = stringResource(
+                            R.string.settings_cache_subtitle,
+                            String.format("%.0f", runtimeMetrics.cpuUsagePercent),
+                            String.format("%.0f", runtimeMetrics.heapUsedMb),
+                            String.format("%.1f", cacheSizeMb),
+                        ),
                         tag = "settings_cache",
                         onClick = { activeSheet = SettingsSheetType.CACHE },
                     )
@@ -541,8 +566,8 @@ fun SettingsScreen(
                         SettingsMenuRow(
                             icon = Icons.Rounded.ConfirmationNumber,
                             badgeTint = KoriPalette.BadgeAmber,
-                            title = "Canjear código",
-                            subtitle = "Activa códigos promocionales de puntos o cosméticos",
+                            title = stringResource(R.string.settings_redeem_title),
+                            subtitle = stringResource(R.string.settings_redeem_subtitle),
                             tag = "settings_redeem_code",
                             onClick = onOpenRedeemCode,
                         )
@@ -552,8 +577,8 @@ fun SettingsScreen(
                         SettingsMenuRow(
                             icon = Icons.Rounded.Flag,
                             badgeTint = KoriPalette.ErrorRed,
-                            title = "Soporte y reportes",
-                            subtitle = "Informa fallos de la app o problemas de tu cuenta",
+                            title = stringResource(R.string.settings_support_title),
+                            subtitle = stringResource(R.string.settings_support_subtitle),
                             tag = "settings_support_report",
                             onClick = onOpenSupportReport,
                         )
@@ -574,48 +599,48 @@ fun SettingsScreen(
                         SettingsMenuRow(
                             icon = Icons.Rounded.WorkspacePremium,
                             badgeTint = KoriPalette.BadgePurple,
-                            title = "Economía y prestigio",
-                            subtitle = "Rangos, misiones, regalos, votaciones, clubes y subastas",
+                            title = stringResource(R.string.settings_economy_title),
+                            subtitle = stringResource(R.string.settings_economy_subtitle),
                             tag = "settings_economy_hub",
                             onClick = onOpenEconomyHub,
                         )
                         SettingsRowDivider()
                     }
                     EconomySettingSwitchRow(
-                        title = "Mostrar saldo en perfil público",
-                        subtitle = "Otros usuarios verán tus puntos disponibles",
+                        title = stringResource(R.string.settings_econ_balance_title),
+                        subtitle = stringResource(R.string.settings_econ_balance_subtitle),
                         checked = economySettings.showBalancePublicly,
                         testTag = "settings_econ_show_balance",
                         onCheckedChange = { viewModel.updateEconomySettings(showBalancePublicly = it) },
                     )
                     SettingsRowDivider()
                     EconomySettingSwitchRow(
-                        title = "Avisos de regalos recibidos",
-                        subtitle = "Muestra avisos cuando recibas puntos o insignias",
+                        title = stringResource(R.string.settings_econ_gift_title),
+                        subtitle = stringResource(R.string.settings_econ_gift_subtitle),
                         checked = economySettings.notifyGiftReceived,
                         testTag = "settings_econ_notify_gift",
                         onCheckedChange = { viewModel.updateEconomySettings(notifyGiftReceived = it) },
                     )
                     SettingsRowDivider()
                     EconomySettingSwitchRow(
-                        title = "Avisos de subastas",
-                        subtitle = "Notifica cuando superen tu oferta activa",
+                        title = stringResource(R.string.settings_econ_auction_title),
+                        subtitle = stringResource(R.string.settings_econ_auction_subtitle),
                         checked = economySettings.notifyAuctionOutbid,
                         testTag = "settings_econ_notify_auction",
                         onCheckedChange = { viewModel.updateEconomySettings(notifyAuctionOutbid = it) },
                     )
                     SettingsRowDivider()
                     EconomySettingSwitchRow(
-                        title = "Avisos de misiones",
-                        subtitle = "Avisa cuando puedas reclamar una recompensa",
+                        title = stringResource(R.string.settings_econ_mission_title),
+                        subtitle = stringResource(R.string.settings_econ_mission_subtitle),
                         checked = economySettings.notifyMissionComplete,
                         testTag = "settings_econ_notify_mission",
                         onCheckedChange = { viewModel.updateEconomySettings(notifyMissionComplete = it) },
                     )
                     SettingsRowDivider()
                     EconomySettingSwitchRow(
-                        title = "Reducir movimiento en economía",
-                        subtitle = "Minimiza animaciones en tarjetas y contadores",
+                        title = stringResource(R.string.settings_econ_motion_title),
+                        subtitle = stringResource(R.string.settings_econ_motion_subtitle),
                         checked = economySettings.reduceMotionOverride,
                         testTag = "settings_econ_reduce_motion",
                         onCheckedChange = { viewModel.updateEconomySettings(reduceMotionOverride = it) },
@@ -843,7 +868,7 @@ fun SettingsScreen(
                 when (sheetType) {
                     SettingsSheetType.LAYOUT -> {
                         Text(
-                            text = "Diseño y cuadrícula",
+                            text = stringResource(R.string.settings_layout_title),
                             style = MaterialTheme.typography.titleLarge,
                             color = KoriPalette.TextPrimary,
                         )
@@ -854,12 +879,12 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Cuadrícula compacta",
+                                    text = stringResource(R.string.settings_layout_compact_title),
                                     style = MaterialTheme.typography.titleSmall,
                                     color = KoriPalette.TextPrimary,
                                 )
                                 Text(
-                                    text = "Muestra más pósteres por fila en Inicio",
+                                    text = stringResource(R.string.settings_layout_compact_desc),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = KoriPalette.TextSecondary,
                                 )
@@ -873,7 +898,7 @@ fun SettingsScreen(
 
                     SettingsSheetType.SCRAPER -> {
                         Text(
-                            text = "Red y scraper animeav1",
+                            text = stringResource(R.string.settings_scraper_title),
                             style = MaterialTheme.typography.titleLarge,
                             color = KoriPalette.TextPrimary,
                         )
@@ -881,7 +906,7 @@ fun SettingsScreen(
                         OutlinedTextField(
                             value = urlDraft,
                             onValueChange = { urlDraft = it },
-                            label = { Text("Dominio base") },
+                            label = { Text(stringResource(R.string.settings_scraper_base_domain)) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                             shape = design.shapes.input,
@@ -902,7 +927,7 @@ fun SettingsScreen(
                                     contentColor = preset.onPrimaryAccent,
                                 ),
                             ) {
-                                Text("Guardar URL")
+                                Text(stringResource(R.string.settings_scraper_save_url))
                             }
                             OutlinedButton(
                                 onClick = viewModel::testScraperConnection,
@@ -916,7 +941,7 @@ fun SettingsScreen(
                                         color = preset.primaryAccent,
                                     )
                                 } else {
-                                    Text("Probar conexión", color = preset.primaryAccent)
+                                    Text(stringResource(R.string.settings_scraper_test_conn), color = preset.primaryAccent)
                                 }
                             }
                         }
@@ -928,7 +953,7 @@ fun SettingsScreen(
                             )
                         }
                         Text(
-                            text = "Perfil User-Agent",
+                            text = stringResource(R.string.settings_scraper_ua_title),
                             style = MaterialTheme.typography.titleSmall,
                             color = KoriPalette.TextPrimary,
                         )
@@ -944,12 +969,12 @@ fun SettingsScreen(
 
                     SettingsSheetType.PLAYER -> {
                         Text(
-                            text = "Reproductor y fuentes",
+                            text = stringResource(R.string.settings_player_title),
                             style = MaterialTheme.typography.titleLarge,
                             color = KoriPalette.TextPrimary,
                         )
                         Text(
-                            text = "Audio preferido",
+                            text = stringResource(R.string.settings_player_preferred_audio),
                             style = MaterialTheme.typography.titleSmall,
                             color = KoriPalette.TextSecondary,
                         )
@@ -965,7 +990,7 @@ fun SettingsScreen(
                             }
                         }
                         Text(
-                            text = "Servidor prioritario",
+                            text = stringResource(R.string.settings_player_priority_server),
                             style = MaterialTheme.typography.titleSmall,
                             color = KoriPalette.TextSecondary,
                         )
@@ -980,7 +1005,7 @@ fun SettingsScreen(
                             }
                         }
                         Text(
-                            text = "Salto rápido (adelantar/retroceder)",
+                            text = stringResource(R.string.settings_player_seek_label),
                             style = MaterialTheme.typography.titleSmall,
                             color = KoriPalette.TextSecondary,
                         )
@@ -1000,7 +1025,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Reproducir siguiente episodio al terminar",
+                                text = stringResource(R.string.settings_player_autoplay_next),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = KoriPalette.TextPrimary,
                             )
@@ -1013,7 +1038,7 @@ fun SettingsScreen(
 
                     SettingsSheetType.LIBRARY -> {
                         Text(
-                            text = "Mi Lista y datos",
+                            text = stringResource(R.string.settings_library_title),
                             style = MaterialTheme.typography.titleLarge,
                             color = KoriPalette.TextPrimary,
                         )
@@ -1028,7 +1053,7 @@ fun SettingsScreen(
                             shape = design.shapes.button,
                             border = BorderStroke(design.elevation.borderWidth, design.colors.borderStrong),
                         ) {
-                            Text("Borrar historial de episodios", color = KoriPalette.TextPrimary)
+                            Text(stringResource(R.string.settings_library_clear_history), color = KoriPalette.TextPrimary)
                         }
                         OutlinedButton(
                             onClick = {
@@ -1041,13 +1066,13 @@ fun SettingsScreen(
                             shape = design.shapes.button,
                             border = BorderStroke(design.elevation.borderWidth, KoriPalette.ErrorRed.copy(alpha = 0.6f)),
                         ) {
-                            Text("Vaciar Mi Lista guardada", color = KoriPalette.ErrorRed)
+                            Text(stringResource(R.string.settings_library_clear_list), color = KoriPalette.ErrorRed)
                         }
                     }
 
                     SettingsSheetType.CACHE -> {
                         Text(
-                            text = "Sistema, salud y caché",
+                            text = stringResource(R.string.settings_cache_title),
                             style = MaterialTheme.typography.titleLarge,
                             color = KoriPalette.TextPrimary,
                         )
@@ -1060,7 +1085,7 @@ fun SettingsScreen(
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    text = "Consumo en tiempo real",
+                                    text = stringResource(R.string.settings_cache_realtime),
                                     style = MaterialTheme.typography.titleSmall,
                                     color = preset.primaryAccent,
                                 )
@@ -1069,7 +1094,7 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        text = "CPU del proceso",
+                                        text = stringResource(R.string.settings_cache_cpu),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = KoriPalette.TextSecondary,
                                     )
@@ -1085,7 +1110,7 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        text = "RAM Heap JVM",
+                                        text = stringResource(R.string.settings_cache_jvm_heap),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = KoriPalette.TextSecondary,
                                     )
@@ -1101,12 +1126,16 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        text = "Heap Nativo • Hilos activos",
+                                        text = stringResource(R.string.settings_cache_native_threads),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = KoriPalette.TextSecondary,
                                     )
                                     Text(
-                                        text = "${String.format("%.1f", runtimeMetrics.nativeHeapMb)} MB • ${runtimeMetrics.activeThreads} hilos",
+                                        text = stringResource(
+                                            R.string.settings_cache_native_threads_value,
+                                            String.format("%.1f", runtimeMetrics.nativeHeapMb),
+                                            runtimeMetrics.activeThreads,
+                                        ),
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = KoriPalette.TextPrimary,
@@ -1115,13 +1144,13 @@ fun SettingsScreen(
                             }
                         }
                         Text(
-                            text = "Caché en disco: ${String.format("%.2f", cacheSizeMb)} MB entre respuestas HTML y pósteres.",
+                            text = stringResource(R.string.settings_cache_disk_desc, String.format("%.2f", cacheSizeMb)),
                             style = MaterialTheme.typography.bodyMedium,
                             color = KoriPalette.TextSecondary,
                         )
                         if (serverHealth.isNotEmpty()) {
                             Text(
-                                text = "Salud de servidores monitorizados",
+                                text = stringResource(R.string.settings_cache_server_health),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = KoriPalette.TextPrimary,
                             )
@@ -1131,7 +1160,7 @@ fun SettingsScreen(
                                     val scorePct = (node.computeHealthScore(now) * 100).toInt()
                                     val inCooldown = node.cooldownUntil > now
                                     val statusLabel = when {
-                                        inCooldown -> "En espera (${node.lastStatusCode})"
+                                        inCooldown -> stringResource(R.string.settings_cache_server_cooldown, node.lastStatusCode)
                                         node.avgLatencyMs > 0L -> "$scorePct% • ${node.avgLatencyMs}ms"
                                         else -> "$scorePct% • HTTP ${node.lastStatusCode}"
                                     }
@@ -1164,7 +1193,7 @@ fun SettingsScreen(
                                 shape = design.shapes.button,
                                 border = BorderStroke(design.elevation.borderWidth, design.colors.borderStrong),
                             ) {
-                                Text("Reiniciar salud de servidores", color = KoriPalette.TextPrimary)
+                                Text(stringResource(R.string.settings_cache_reset_health), color = KoriPalette.TextPrimary)
                             }
                         }
                         Button(
@@ -1181,7 +1210,7 @@ fun SettingsScreen(
                                 contentColor = preset.onPrimaryAccent,
                             ),
                         ) {
-                            Text("Limpiar caché ahora", fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.settings_cache_clear_now), fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1290,7 +1319,7 @@ private fun SelectableSheetOption(
             if (selected) {
                 Icon(
                     imageVector = Icons.Rounded.Check,
-                    contentDescription = "Seleccionado",
+                    contentDescription = stringResource(R.string.common_selected),
                     tint = preset.primaryAccent,
                 )
             }

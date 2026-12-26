@@ -62,6 +62,54 @@ class CommunityProfileRepository(
         return state.actorEmail.ifBlank { auth.currentUser?.uid ?: "admin" }
     }
 
+    val sharedProfilesPaginator: PaginatedProfilesController<com.google.firebase.firestore.DocumentSnapshot> by lazy {
+        PaginatedProfilesController(
+            pageSize = PaginatedProfilesController.DEFAULT_PAGE_SIZE,
+            cacheTtlMs = PaginatedProfilesController.DEFAULT_CACHE_TTL_MS,
+            fetcher = { pageSize, cursor ->
+                fetchPublicProfilesPage(pageSize = pageSize, startAfterDoc = cursor)
+            },
+        )
+    }
+
+    /**
+     * One-shot paginated fetch of public profiles ordered by `updatedAtMs DESC`.
+     * Keeps client-side `publicVisible != false` filtering so legacy profiles that predate
+     * the `publicVisible` field remain discoverable (matching `firestore.rules`).
+     */
+    suspend fun fetchPublicProfilesPage(
+        pageSize: Long = PaginatedProfilesController.DEFAULT_PAGE_SIZE,
+        startAfterDoc: com.google.firebase.firestore.DocumentSnapshot? = null,
+    ): Result<ProfilesPageResult<com.google.firebase.firestore.DocumentSnapshot>> {
+        val safePageSize = pageSize.coerceIn(1L, 50L)
+        return try {
+            var query: Query = db.collection("public_profiles")
+                .orderBy("updatedAtMs", Query.Direction.DESCENDING)
+                .limit(safePageSize)
+            if (startAfterDoc != null) {
+                query = query.startAfter(startAfterDoc)
+            }
+            val snap = query.get().await()
+            val docs = snap.documents
+            val profiles = docs
+                .filter { it.getBoolean("publicVisible") != false }
+                .mapNotNull(::snapshotToPublicUserProfile)
+            val hasMore = docs.size.toLong() >= safePageSize
+            Result.success(
+                ProfilesPageResult(
+                    profiles = profiles,
+                    nextCursor = docs.lastOrNull(),
+                    hasMore = hasMore,
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "public_profiles")
+            Result.failure(e)
+        }
+    }
+
     fun observePublicProfiles(limitCount: Long? = null): Flow<CommunityLoadState<List<PublicUserProfile>>> = flow {
         val orderedQuery = db.collection("public_profiles")
             .orderBy("updatedAtMs", Query.Direction.DESCENDING)
@@ -614,6 +662,18 @@ class CommunityProfileRepository(
                     }
                     Result.failure(lastError ?: IllegalStateException("No hay un @usuario disponible."))
                 } else {
+                    // Lightweight fast-path: if the username reservation already exists and is owned by uid,
+                    // avoid running a full transaction that rewrites the entire public_profiles document.
+                    val handleSnap = db.collection("usernames").document(normalizedHandle).get().await()
+                    if (handleSnap.exists() && handleSnap.getString("userId").orEmpty() == uid) {
+                        return Result.success(
+                            existingProfile.copy(
+                                userId = uid,
+                                handle = normalizedHandle,
+                                handleLower = normalizedHandle,
+                            ),
+                        )
+                    }
                     ensureProfileAndHandleTransaction(
                         profile = existingProfile,
                         uid = uid,
@@ -1163,7 +1223,7 @@ class CommunityProfileRepository(
             colPath = colRef.path
 
             val existingDocs = colRef.get().await().documents
-            val existingIds = existingDocs.map { it.id }.toSet()
+            val existingById = existingDocs.associateBy { it.id }
 
             val targetItems = if (!showPublicLibrary) {
                 emptyList()
@@ -1173,19 +1233,35 @@ class CommunityProfileRepository(
             }
             val targetByDocId = targetItems.associateBy { sanitizeFirestoreDocId(it.slug) }
 
-            val toDelete = existingIds - targetByDocId.keys
+            val toDelete = existingById.keys - targetByDocId.keys
             toDelete.chunked(400).forEach { chunk ->
                 val batch = db.batch()
                 chunk.forEach { docId -> batch.delete(colRef.document(docId)) }
                 batch.commit().await()
             }
 
-            targetByDocId.entries.chunked(400).forEach { chunk ->
+            // Diff existing docs so unchanged items consume 0 Firestore writes.
+            val changedEntries = targetByDocId.entries.filter { (docId, entity) ->
+                val existingSnap = existingById[docId] ?: return@filter true
+                val existingDigest = PublicLibraryItemDigest(
+                    title = existingSnap.getString("title").orEmpty(),
+                    categoryId = existingSnap.getLong("categoryId") ?: 0L,
+                    categoryName = existingSnap.getString("categoryName").orEmpty(),
+                    posterUrl = existingSnap.getString("posterUrl").orEmpty(),
+                    score = existingSnap.getDouble("score"),
+                    episodesCount = existingSnap.getLong("episodesCount") ?: 0L,
+                    watchStatus = existingSnap.getString("watchStatus").orEmpty(),
+                    lastWatchedEpisode = existingSnap.getLong("lastWatchedEpisode") ?: 0L,
+                )
+                !existingDigest.matches(PublicLibraryItemDigest.fromSavedEntity(entity))
+            }
+
+            changedEntries.chunked(400).forEach { chunk ->
                 val batch = db.batch()
                 chunk.forEach { (docId, entity) ->
                     val docRef = colRef.document(docId)
                     val model = PublicLibraryItemDoc.fromSavedEntity(entity, uid)
-                    if (docId in existingIds) {
+                    if (docId in existingById) {
                         batch.update(docRef, model.toUpdateMap())
                     } else {
                         batch.set(docRef, model.toCreateMap(uid))
@@ -1206,6 +1282,7 @@ class CommunityProfileRepository(
         entity: SavedAnimeEntity,
         showPublicLibrary: Boolean,
         visibleStatuses: List<WatchStatus>,
+        knownExists: Boolean? = null,
     ): Result<Unit> {
         val docId = sanitizeFirestoreDocId(entity.slug)
         var path = "public_profiles/public_library/$docId"
@@ -1218,7 +1295,7 @@ class CommunityProfileRepository(
             path = docRef.path
 
             val isVisible = showPublicLibrary && visibleStatuses.any { it.name == entity.watchStatus }
-            val exists = docRef.get().await().exists()
+            val exists = knownExists ?: docRef.get().await().exists()
             if (!isVisible) {
                 if (exists) docRef.delete().await()
                 return Result.success(Unit)
@@ -1226,9 +1303,25 @@ class CommunityProfileRepository(
 
             val model = PublicLibraryItemDoc.fromSavedEntity(entity, uid)
             if (exists) {
-                docRef.update(model.toUpdateMap()).await()
+                try {
+                    docRef.update(model.toUpdateMap()).await()
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                        docRef.set(model.toCreateMap(uid)).await()
+                    } else {
+                        throw e
+                    }
+                }
             } else {
-                docRef.set(model.toCreateMap(uid)).await()
+                try {
+                    docRef.set(model.toCreateMap(uid)).await()
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        docRef.update(model.toUpdateMap()).await()
+                    } else {
+                        throw e
+                    }
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {

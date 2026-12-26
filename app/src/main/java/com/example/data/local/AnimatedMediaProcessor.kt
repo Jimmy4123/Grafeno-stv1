@@ -74,26 +74,26 @@ object AnimatedMediaProcessor {
     )
 
     private val avatarLadder = listOf(
-        CompressionStep(sidePx = 192, fps = 12, qualities = listOf(76, 62, 48)),
-        CompressionStep(sidePx = 160, fps = 10, qualities = listOf(70, 56, 42)),
+        CompressionStep(sidePx = 160, fps = 10, qualities = listOf(72, 58, 44)),
         CompressionStep(sidePx = 136, fps = 9, qualities = listOf(64, 50, 38)),
         CompressionStep(sidePx = 112, fps = 8, qualities = listOf(58, 44, 32)),
-        CompressionStep(sidePx = 96, fps = 6, qualities = listOf(52, 38, 28)),
+        CompressionStep(sidePx = 96, fps = 6, qualities = listOf(50, 36, 26)),
+        CompressionStep(sidePx = 80, fps = 5, qualities = listOf(44, 30, 22)),
     )
 
     private val frameLadder = listOf(
-        CompressionStep(sidePx = 192, fps = 12, qualities = listOf(80, 66, 52)),
         CompressionStep(sidePx = 160, fps = 10, qualities = listOf(72, 58, 44)),
         CompressionStep(sidePx = 136, fps = 9, qualities = listOf(66, 52, 38)),
         CompressionStep(sidePx = 112, fps = 8, qualities = listOf(58, 44, 32)),
-        CompressionStep(sidePx = 96, fps = 6, qualities = listOf(52, 38, 28)),
+        CompressionStep(sidePx = 96, fps = 6, qualities = listOf(50, 36, 26)),
+        CompressionStep(sidePx = 80, fps = 5, qualities = listOf(44, 30, 22)),
     )
 
     private val bannerLadder = listOf(
-        CompressionStep(sidePx = 420, fps = 12, qualities = listOf(72, 58, 44)),
-        CompressionStep(sidePx = 360, fps = 10, qualities = listOf(66, 52, 38)),
+        CompressionStep(sidePx = 360, fps = 10, qualities = listOf(68, 54, 40)),
         CompressionStep(sidePx = 300, fps = 8, qualities = listOf(58, 44, 32)),
         CompressionStep(sidePx = 240, fps = 7, qualities = listOf(52, 38, 28)),
+        CompressionStep(sidePx = 200, fps = 6, qualities = listOf(44, 32, 24)),
     )
 
     suspend fun inspectAnimatedOrVideo(

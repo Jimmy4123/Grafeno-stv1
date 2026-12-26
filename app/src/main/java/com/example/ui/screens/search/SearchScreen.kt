@@ -85,6 +85,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import com.example.core.network.UrlSecurity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -259,7 +261,7 @@ fun SearchScreen(
                         viewModel.submitSearch()
                     },
                     onClear = { viewModel.updateQuery("") },
-                    placeholder = "Buscar anime, película o OVA…",
+                    placeholder = stringResource(R.string.search_placeholder),
                     backdropCapture = searchBackdrop,
                     modifier = Modifier.weight(1f),
                 )
@@ -345,7 +347,7 @@ fun SearchScreen(
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Text(
-                                    text = "Filtros del catálogo",
+                                    text = stringResource(R.string.search_filters_title),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = KoriPalette.TextPrimary,
                                 )
@@ -359,7 +361,7 @@ fun SearchScreen(
                                         .testTag("search_clear_all_filters"),
                                 ) {
                                     Text(
-                                        text = "Restablecer",
+                                        text = stringResource(R.string.search_filters_reset),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = preset.primaryAccent,
                                     )
@@ -392,8 +394,8 @@ fun SearchScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             FilterDropdownTrigger(
-                                label = "Género",
-                                valueText = if (state.filter.genre == AnimeGenreFilter.ALL) "Seleccionar" else state.filter.genre.label,
+                                label = stringResource(R.string.search_filter_genre),
+                                valueText = if (state.filter.genre == AnimeGenreFilter.ALL) stringResource(R.string.common_select) else state.filter.genre.label,
                                 isActive = state.filter.genre != AnimeGenreFilter.ALL,
                                 leadingIcon = Icons.Rounded.AutoAwesome,
                                 onClick = { activePickerSheet = SearchPickerSheet.GENRE },
@@ -405,8 +407,8 @@ fun SearchScreen(
                                     .testTag("filter_trigger_genre"),
                             )
                             FilterDropdownTrigger(
-                                label = "Año",
-                                valueText = state.filter.year?.toString() ?: "Seleccionar",
+                                label = stringResource(R.string.search_filter_year),
+                                valueText = state.filter.year?.toString() ?: stringResource(R.string.common_select),
                                 isActive = state.filter.year != null,
                                 leadingIcon = Icons.Rounded.CalendarMonth,
                                 onClick = { activePickerSheet = SearchPickerSheet.YEAR },
@@ -445,31 +447,31 @@ fun SearchScreen(
                 ) {
                     if (state.filter.category != AnimeCategory.ALL) {
                         RemovableFilterPill(
-                            text = "Tipo: ${state.filter.category.shortFilterLabel}",
+                            text = stringResource(R.string.search_active_type, state.filter.category.shortFilterLabel),
                             onClear = { viewModel.selectCategory(AnimeCategory.ALL) },
                         )
                     }
                     if (state.filter.genre != AnimeGenreFilter.ALL) {
                         RemovableFilterPill(
-                            text = "Género: ${state.filter.genre.label}",
+                            text = stringResource(R.string.search_active_genre, state.filter.genre.label),
                             onClear = { viewModel.selectGenre(AnimeGenreFilter.ALL) },
                         )
                     }
-                    if (state.filter.year != null) {
+                    state.filter.year?.let { selectedYear ->
                         RemovableFilterPill(
-                            text = "Año: ${state.filter.year}",
+                            text = stringResource(R.string.search_active_year, selectedYear),
                             onClear = { viewModel.selectYear(null) },
                         )
                     }
                     if (state.filter.status != AnimeStatusFilter.ALL) {
                         RemovableFilterPill(
-                            text = "Estado: ${state.filter.status.label}",
+                            text = stringResource(R.string.search_active_status, state.filter.status.label),
                             onClear = { viewModel.selectStatus(AnimeStatusFilter.ALL) },
                         )
                     }
                     if (state.filter.sortOrder != CatalogSortOrder.DEFAULT) {
                         RemovableFilterPill(
-                            text = "Orden: ${state.filter.sortOrder.label}",
+                            text = stringResource(R.string.search_active_sort, state.filter.sortOrder.label),
                             onClear = { viewModel.selectSortOrder(CatalogSortOrder.DEFAULT) },
                         )
                     }
@@ -505,7 +507,7 @@ fun SearchScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = "Seleccionar género",
+                            text = stringResource(R.string.search_select_genre),
                             style = MaterialTheme.typography.titleLarge,
                             color = KoriPalette.TextPrimary,
                         )
@@ -513,7 +515,7 @@ fun SearchScreen(
                             value = genreQuery,
                             onValueChange = { genreQuery = it },
                             modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("Filtrar género…", color = KoriPalette.TextSecondary) },
+                            placeholder = { Text(stringResource(R.string.search_filter_genre_hint), color = KoriPalette.TextSecondary) },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
@@ -582,7 +584,7 @@ fun SearchScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Seleccionar año",
+                                text = stringResource(R.string.search_select_year),
                                 style = MaterialTheme.typography.titleLarge,
                                 color = KoriPalette.TextPrimary,
                             )
@@ -594,7 +596,7 @@ fun SearchScreen(
                                     },
                                     modifier = Modifier.heightIn(min = 48.dp),
                                 ) {
-                                    Text("Todos", color = preset.primaryAccent)
+                                    Text(stringResource(R.string.common_all), color = preset.primaryAccent)
                                 }
                             }
                         }
@@ -625,7 +627,7 @@ fun SearchScreen(
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Text(
-                                            text = "Todos",
+                                            text = stringResource(R.string.common_all),
                                             style = MaterialTheme.typography.labelMedium,
                                             color = if (selected) preset.onPrimaryAccent else KoriPalette.TextPrimary,
                                         )
@@ -688,8 +690,8 @@ private fun TypeDropdownSelector(
     var expanded by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
         FilterDropdownTrigger(
-            label = "Tipo",
-            valueText = if (selected == AnimeCategory.ALL) "Seleccionar" else selected.label,
+            label = stringResource(R.string.search_filter_type),
+            valueText = if (selected == AnimeCategory.ALL) stringResource(R.string.common_select) else selected.label,
             isActive = selected != AnimeCategory.ALL,
             leadingIcon = Icons.Rounded.Category,
             onClick = { expanded = true },
@@ -706,7 +708,7 @@ private fun TypeDropdownSelector(
                 DropdownMenuItem(
                     text = {
                         Text(
-                            text = if (cat == AnimeCategory.ALL) "Todos los tipos" else cat.label,
+                            text = if (cat == AnimeCategory.ALL) stringResource(R.string.search_all_types) else cat.label,
                             color = KoriPalette.TextPrimary,
                         )
                     },
@@ -730,8 +732,8 @@ private fun StatusDropdownSelector(
     var expanded by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
         FilterDropdownTrigger(
-            label = "Estado",
-            valueText = if (selected == AnimeStatusFilter.ALL) "Seleccionar" else selected.label,
+            label = stringResource(R.string.search_filter_status),
+            valueText = if (selected == AnimeStatusFilter.ALL) stringResource(R.string.common_select) else selected.label,
             isActive = selected != AnimeStatusFilter.ALL,
             leadingIcon = Icons.Rounded.RadioButtonChecked,
             onClick = { expanded = true },
@@ -748,7 +750,7 @@ private fun StatusDropdownSelector(
                 DropdownMenuItem(
                     text = {
                         Text(
-                            text = if (st == AnimeStatusFilter.ALL) "Todos los estados" else st.label,
+                            text = if (st == AnimeStatusFilter.ALL) stringResource(R.string.search_all_statuses) else st.label,
                             color = KoriPalette.TextPrimary,
                         )
                     },
@@ -772,8 +774,8 @@ private fun SortOrderDropdownSelector(
     var expanded by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
         FilterDropdownTrigger(
-            label = "Ordenar por",
-            valueText = if (selected == CatalogSortOrder.DEFAULT) "Seleccionar" else selected.label,
+            label = stringResource(R.string.search_filter_sort),
+            valueText = if (selected == CatalogSortOrder.DEFAULT) stringResource(R.string.common_select) else selected.label,
             isActive = selected != CatalogSortOrder.DEFAULT,
             leadingIcon = Icons.AutoMirrored.Rounded.Sort,
             onClick = { expanded = true },
@@ -913,7 +915,7 @@ private fun RemovableFilterPill(
             )
             Icon(
                 imageVector = Icons.Rounded.Close,
-                contentDescription = "Quitar filtro $text",
+                contentDescription = stringResource(R.string.search_remove_filter_cd, text),
                 tint = preset.primaryAccent,
                 modifier = Modifier.size(14.dp),
             )
@@ -966,7 +968,7 @@ private fun SearchZeroStateContent(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Exploración rápida",
+                    text = stringResource(R.string.search_quick_explore),
                     style = MaterialTheme.typography.titleSmall,
                     color = KoriPalette.TextPrimary,
                 )
@@ -975,39 +977,39 @@ private fun SearchZeroStateContent(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     QuickSearchPresetChip(
-                        label = "Populares",
+                        label = stringResource(R.string.search_preset_popular),
                         icon = Icons.Rounded.LocalFireDepartment,
                         enabled = providerId.catalogFilterCapabilities.supportsSortOrder,
                         onClick = { onQuickPreset(AnimeCategory.ALL, AnimeStatusFilter.ALL, CatalogSortOrder.POPULAR) },
                     )
                     QuickSearchPresetChip(
-                        label = "Mejor puntuación",
+                        label = stringResource(R.string.search_preset_score),
                         icon = Icons.Rounded.Star,
                         enabled = providerId.catalogFilterCapabilities.supportsSortOrder,
                         onClick = { onQuickPreset(AnimeCategory.ALL, AnimeStatusFilter.ALL, CatalogSortOrder.SCORE) },
                     )
                     QuickSearchPresetChip(
-                        label = "Últimos estrenos",
+                        label = stringResource(R.string.search_preset_latest),
                         icon = Icons.Rounded.AutoAwesome,
                         enabled = providerId.catalogFilterCapabilities.supportsSortOrder,
                         onClick = { onQuickPreset(AnimeCategory.ALL, AnimeStatusFilter.ALL, CatalogSortOrder.LATEST_RELEASES) },
                     )
                     QuickSearchPresetChip(
-                        label = "Películas",
+                        label = stringResource(R.string.search_preset_movies),
                         icon = Icons.Rounded.Movie,
                         enabled = providerId.catalogFilterCapabilities.supportsCategory &&
                             providerId.catalogFilterCapabilities.supportsSortOrder,
                         onClick = { onQuickPreset(AnimeCategory.MOVIE, AnimeStatusFilter.ALL, CatalogSortOrder.POPULAR) },
                     )
                     QuickSearchPresetChip(
-                        label = "En emisión",
+                        label = stringResource(R.string.search_preset_ongoing),
                         icon = Icons.Rounded.RadioButtonChecked,
                         enabled = providerId.catalogFilterCapabilities.supportsStatus &&
                             providerId.catalogFilterCapabilities.supportsSortOrder,
                         onClick = { onQuickPreset(AnimeCategory.ALL, AnimeStatusFilter.ONGOING, CatalogSortOrder.POPULAR) },
                     )
                     QuickSearchPresetChip(
-                        label = "Enlace HTTPS",
+                        label = stringResource(R.string.common_https_link),
                         icon = Icons.Rounded.Link,
                         enabled = true,
                         onClick = onOpenDirectLink,
@@ -1034,7 +1036,7 @@ private fun SearchZeroStateContent(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "Búsquedas recientes",
+                            text = stringResource(R.string.search_recent_title),
                             style = MaterialTheme.typography.titleSmall,
                             color = KoriPalette.TextPrimary,
                         )
@@ -1044,7 +1046,7 @@ private fun SearchZeroStateContent(
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Text(
-                            text = "Limpiar",
+                            text = stringResource(R.string.common_clear),
                             style = MaterialTheme.typography.labelMedium,
                             color = KoriPalette.TextSecondary,
                         )
@@ -1075,7 +1077,7 @@ private fun SearchZeroStateContent(
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
-                                text = entry.queryText.ifBlank { entry.filterSummary.ifBlank { "Búsqueda" } },
+                                text = entry.queryText.ifBlank { entry.filterSummary.ifBlank { stringResource(R.string.search_default_query_label) } },
                                 style = MaterialTheme.typography.titleSmall,
                                 color = KoriPalette.TextPrimary,
                                 maxLines = 1,
@@ -1094,7 +1096,7 @@ private fun SearchZeroStateContent(
                         IconButton(onClick = { onDeleteHistory(entry.queryKey) }) {
                             Icon(
                                 imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Eliminar búsqueda",
+                                contentDescription = stringResource(R.string.search_delete_history_cd),
                                 tint = KoriPalette.TextMuted,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -1193,11 +1195,11 @@ private fun SearchResultsGrid(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     val summaryTitle = when {
-                        state.filter.query.isNotBlank() -> "Resultados para \"${state.filter.query.trim()}\""
+                        state.filter.query.isNotBlank() -> stringResource(R.string.search_results_for, state.filter.query.trim())
                         state.filter.sortOrder != CatalogSortOrder.DEFAULT -> state.filter.sortOrder.label
                         state.filter.category != AnimeCategory.ALL -> state.filter.category.label
                         state.filter.genre != AnimeGenreFilter.ALL -> state.filter.genre.label
-                        else -> "Catálogo filtrado"
+                        else -> stringResource(R.string.search_filtered_catalog)
                     }
                     Text(
                         text = summaryTitle,
@@ -1208,7 +1210,13 @@ private fun SearchResultsGrid(
                     )
                     if (state.results.isNotEmpty()) {
                         Text(
-                            text = "${state.results.size} de ${state.pagination.totalRecords} títulos • Pág. ${state.pagination.currentPage}/${state.pagination.totalPages}",
+                            text = stringResource(
+                                R.string.common_results_pagination,
+                                state.results.size,
+                                state.pagination.totalRecords,
+                                state.pagination.currentPage,
+                                state.pagination.totalPages,
+                            ),
                             style = MaterialTheme.typography.labelMedium,
                             color = KoriPalette.TextSecondary,
                         )
@@ -1220,7 +1228,7 @@ private fun SearchResultsGrid(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Recargar búsqueda",
+                        contentDescription = stringResource(R.string.search_reload_cd),
                         tint = KoriPalette.TextSecondary,
                     )
                 }
@@ -1240,7 +1248,7 @@ private fun SearchResultsGrid(
                     ) {
                         CircularProgressIndicator(color = preset.primaryAccent)
                         Text(
-                            text = "Consultando catálogo…",
+                            text = stringResource(R.string.search_loading_catalog),
                             style = MaterialTheme.typography.bodyMedium,
                             color = KoriPalette.TextSecondary,
                             textAlign = TextAlign.Center,
@@ -1255,14 +1263,14 @@ private fun SearchResultsGrid(
                 val externalUrl = errorState?.externalUrl
                 val canVerify = errorState?.canVerifyInWebView == true
                 CatalogFallbackHeroCard(
-                    title = errorState?.title ?: "No se pudo consultar el catálogo",
+                    title = errorState?.title ?: stringResource(R.string.search_error_title),
                     description = errorState?.description ?: state.errorMessage,
                     technicalHint = errorState?.technicalHint,
                     isError = true,
                     primaryLabel = when {
-                        canVerify -> "Verificar"
-                        suggested != null -> "Usar ${suggested.displayName}"
-                        else -> "Reintentar"
+                        canVerify -> stringResource(R.string.search_action_verify)
+                        suggested != null -> stringResource(R.string.search_action_use_provider, suggested.displayName)
+                        else -> stringResource(R.string.common_retry)
                     },
                     primaryIcon = when {
                         canVerify -> Icons.Rounded.Shield
@@ -1280,9 +1288,9 @@ private fun SearchResultsGrid(
                         else -> onRefresh
                     },
                     secondaryLabel = when {
-                        suggested != null && canVerify -> "Usar ${suggested.displayName}"
-                        suggested != null -> "Reintentar"
-                        else -> "Limpiar"
+                        suggested != null && canVerify -> stringResource(R.string.search_action_use_provider, suggested.displayName)
+                        suggested != null -> stringResource(R.string.common_retry)
+                        else -> stringResource(R.string.common_clear)
                     },
                     secondaryIcon = when {
                         suggested != null && canVerify -> Icons.Rounded.SwapHoriz
@@ -1299,7 +1307,7 @@ private fun SearchResultsGrid(
                         suggested != null -> onRefresh
                         else -> onClearFilters
                     },
-                    linkLabel = if (externalUrl != null) "Abrir en navegador" else "Enlace HTTPS",
+                    linkLabel = stringResource(if (externalUrl != null) R.string.common_open_in_browser else R.string.common_https_link),
                     onLinkClick = {
                         if (externalUrl != null) onOpenExternalUrl(externalUrl) else onOpenLink()
                     },
@@ -1317,13 +1325,13 @@ private fun SearchResultsGrid(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = "Sin resultados para esta combinación",
+                            text = stringResource(R.string.search_empty_combo_title),
                             style = MaterialTheme.typography.titleMedium,
                             color = KoriPalette.TextPrimary,
                             textAlign = TextAlign.Center,
                         )
                         Text(
-                            text = "Prueba quitando el año o cambiando los filtros activos.",
+                            text = stringResource(R.string.search_empty_combo_desc),
                             style = MaterialTheme.typography.bodyMedium,
                             color = KoriPalette.TextSecondary,
                             textAlign = TextAlign.Center,
@@ -1337,7 +1345,7 @@ private fun SearchResultsGrid(
                                 contentColor = preset.onPrimaryAccent,
                             ),
                         ) {
-                            Text("Limpiar filtros", fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.search_clear_filters), fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1375,7 +1383,7 @@ private fun SearchResultsGrid(
                                 border = BorderStroke(1.dp, preset.primaryAccent.copy(alpha = 0.6f)),
                             ) {
                                 Text(
-                                    text = "Cargar página ${state.pagination.currentPage + 1}",
+                                    text = stringResource(R.string.common_load_page, state.pagination.currentPage + 1),
                                     color = preset.primaryAccent,
                                 )
                             }

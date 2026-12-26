@@ -182,9 +182,24 @@ class EconomyHubViewModel(
         .flatMapLatest { id -> socialRepo.observeBidsForAuction(id) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val communityProfiles: StateFlow<List<PublicUserProfile>> = communityRepo.observePublicProfiles()
-        .map { state -> (state as? CommunityLoadState.Success)?.data ?: emptyList() }
+    val communityPaginationState: StateFlow<com.example.data.remote.firebase.PaginatedProfilesState> =
+        communityRepo.sharedProfilesPaginator.state
+
+    val communityProfiles: StateFlow<List<PublicUserProfile>> = communityPaginationState
+        .map { it.profiles }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun loadCommunityProfilesIfNeeded(forceRefresh: Boolean = false) {
+        viewModelScope.launch {
+            communityRepo.sharedProfilesPaginator.loadFirstPage(forceRefresh = forceRefresh)
+        }
+    }
+
+    fun loadMoreCommunityProfiles() {
+        viewModelScope.launch {
+            communityRepo.sharedProfilesPaginator.loadNextPage()
+        }
+    }
 
     /**
      * Single shared mission evaluation stream. Replaces the previous per-recomposition flow creation.

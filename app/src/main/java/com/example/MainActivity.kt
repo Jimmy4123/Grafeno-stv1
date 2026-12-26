@@ -482,6 +482,7 @@ private fun KoriAnimeRoot(
             if (event == Lifecycle.Event.ON_STOP) {
                 transitionController.recoverFromInterruption()
                 orientationManager.clearPendingWait()
+                app.container.firestoreSyncCoordinator?.flushPendingSyncAsync("app_background")
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -742,6 +743,7 @@ private fun KoriAnimeRoot(
                     credentialManager = credentialManager,
                     scope = rootScope,
                     beforeFirebaseSignOut = {
+                        repository.flushPendingCloudSyncBeforeSignOut()
                         app.container.preferencesRepository.setAuthSkipped(false)
                         app.container.preferencesRepository.setSuppressAutoSignIn(true)
                     },

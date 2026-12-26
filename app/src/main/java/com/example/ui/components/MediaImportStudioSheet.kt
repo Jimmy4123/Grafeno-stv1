@@ -902,13 +902,19 @@ private fun FrameInteractivePreview(
                     avatarValue = profile.avatarValue,
                     username = profile.username,
                     sizeHintDp = innerSize,
+                    contentDescriptionText = androidx.compose.ui.res.stringResource(
+                        com.example.R.string.cd_profile_avatar,
+                        profile.username,
+                    ),
                     modifier = Modifier
                         .size(innerSize)
                         .clip(innerShape),
                 )
                 Image(
                     bitmap = frameBitmap,
-                    contentDescription = "Vista previa del marco importado",
+                    contentDescription = androidx.compose.ui.res.stringResource(
+                        com.example.R.string.cd_frame_preview,
+                    ),
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
@@ -1140,7 +1146,9 @@ private fun AvatarInteractivePreview(
                     if (frameBmp != null) {
                         Image(
                             bitmap = frameBmp,
-                            contentDescription = null,
+                            contentDescription = androidx.compose.ui.res.stringResource(
+                                com.example.R.string.cd_frame_preview,
+                            ),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxSize()

@@ -556,13 +556,31 @@ class ProfileViewModel(
             StarterCosmeticsCatalog.storeStarterItems.filter { it.active && it.category != StoreCategory.EFFECT },
         )
 
+    val communityPaginationState: StateFlow<com.example.data.remote.firebase.PaginatedProfilesState> =
+        communityRepo?.sharedProfilesPaginator?.state
+            ?: MutableStateFlow(com.example.data.remote.firebase.PaginatedProfilesState())
+
+    fun loadCommunityProfilesIfNeeded(forceRefresh: Boolean = false) {
+        val paginator = communityRepo?.sharedProfilesPaginator ?: return
+        viewModelScope.launch {
+            paginator.loadFirstPage(forceRefresh = forceRefresh)
+        }
+    }
+
+    fun loadMoreCommunityProfiles() {
+        val paginator = communityRepo?.sharedProfilesPaginator ?: return
+        viewModelScope.launch {
+            paginator.loadNextPage()
+        }
+    }
+
     val communityUsersState: StateFlow<CommunityLoadState<List<PublicUserProfile>>> =
         combine(
-            communityRepo?.observePublicProfiles()
-                ?: flowOf(CommunityLoadState.Success(emptyList())),
+            communityPaginationState,
             _searchQuery,
             _remoteSearchResults,
-        ) { loadState, query, remoteSearch ->
+        ) { pageState, query, remoteSearch ->
+            val loadState = pageState.toCommunityLoadState()
             val trimmed = query.trim()
             val handleNeedle = HandleValidator.normalize(trimmed)
             when (loadState) {

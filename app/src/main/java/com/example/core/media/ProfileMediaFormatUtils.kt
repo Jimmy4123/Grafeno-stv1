@@ -7,19 +7,28 @@ import java.util.Locale
  * across user profile customization, the interactive studio, store items, and admin tools.
  */
 object ProfileMediaLimits {
-    const val MAX_AVATAR_DATA_URI_CHARS = 200_000
-    const val MAX_AVATAR_RAW_BYTES = 144 * 1024
+    // Tightened client-side upload budgets for Firebase Spark free tier (no Storage / Blaze).
+    // Note: firestore.rules & MAX_STORE_MEDIA_DATA_URI_CHARS remain permissive so existing
+    // legacy profiles stay readable and updatable without breaking.
+    const val MAX_AVATAR_DATA_URI_CHARS = 49_000
+    const val MAX_AVATAR_RAW_BYTES = 36 * 1024
 
-    const val MAX_FRAME_DATA_URI_CHARS = 220_000
-    const val MAX_FRAME_RAW_BYTES = 158 * 1024
+    const val MAX_FRAME_DATA_URI_CHARS = 66_000
+    const val MAX_FRAME_RAW_BYTES = 48 * 1024
 
-    const val MAX_BANNER_IMAGE_DATA_URI_CHARS = 240_000
-    const val MAX_BANNER_IMAGE_RAW_BYTES = 172 * 1024
+    const val MAX_BANNER_IMAGE_DATA_URI_CHARS = 88_000
+    const val MAX_BANNER_IMAGE_RAW_BYTES = 64 * 1024
 
-    const val MAX_BANNER_VIDEO_DATA_URI_CHARS = 380_000
-    const val MAX_BANNER_VIDEO_RAW_BYTES = 272 * 1024
+    const val MAX_BANNER_VIDEO_DATA_URI_CHARS = 150_000
+    const val MAX_BANNER_VIDEO_RAW_BYTES = 110 * 1024
 
+    // Read-compatibility ceiling for existing legacy store/profile items already in Firestore.
     const val MAX_STORE_MEDIA_DATA_URI_CHARS = 380_000
+    const val MAX_NEW_STORE_MEDIA_DATA_URI_CHARS = 150_000
+
+    // Budget accounting for comment banner + optional banner audio (kept bounded on new writes).
+    const val MAX_COMMENT_BANNER_DATA_URI_CHARS = 110_000
+    const val MAX_BANNER_AUDIO_DATA_URI_CHARS = 140_000
 
     const val MAX_BANNER_VIDEO_DURATION_MS = 10_000L
     const val MAX_ANIMATED_IMAGE_DURATION_MS = 5_000L

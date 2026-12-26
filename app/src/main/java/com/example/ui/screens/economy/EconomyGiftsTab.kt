@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -62,6 +63,10 @@ fun EconomyGiftsTab(
     lifetimePoints: Int = userRank.minLifetimePoints,
     dailyLimit: GiftDailyLimitState?,
     communityProfiles: List<PublicUserProfile>,
+    hasMoreProfiles: Boolean = false,
+    isLoadingMoreProfiles: Boolean = false,
+    onLoadMoreProfiles: (() -> Unit)? = null,
+    onRefreshProfiles: (() -> Unit)? = null,
     receivedGifts: List<PointGiftRecord>,
     sentGifts: List<PointGiftRecord>,
     isBusy: Boolean,
@@ -78,7 +83,7 @@ fun EconomyGiftsTab(
 ) {
     val design = LocalAppDesign.current
     val candidates = remember(communityProfiles, currentUserId) {
-        communityProfiles.filter { it.userId != currentUserId && it.userId.isNotBlank() }.take(30)
+        communityProfiles.filter { it.userId != currentUserId && it.userId.isNotBlank() }
     }
     var selectedBadge by remember { mutableStateOf(GiftBadgeType.RECOGNITION) }
     var selectedRecipientId by remember { mutableStateOf("") }
@@ -219,7 +224,7 @@ fun EconomyGiftsTab(
 
                     if (filteredCandidates.isNotEmpty()) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(filteredCandidates.take(12), key = { it.userId }) { user ->
+                            items(filteredCandidates, key = { it.userId }) { user ->
                                 StyledPill(
                                     label = user.displayIdentity,
                                     selected = selectedRecipientId == user.userId,
@@ -239,6 +244,37 @@ fun EconomyGiftsTab(
                             style = MaterialTheme.typography.labelSmall,
                             color = design.colors.textSecondary,
                         )
+                    }
+                    if (onRefreshProfiles != null || (hasMoreProfiles && onLoadMoreProfiles != null)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            if (onRefreshProfiles != null) {
+                                androidx.compose.material3.TextButton(
+                                    onClick = onRefreshProfiles,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("econ_gifts_refresh_profiles"),
+                                ) {
+                                    Text("Actualizar", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            if (hasMoreProfiles && onLoadMoreProfiles != null) {
+                                androidx.compose.material3.TextButton(
+                                    onClick = onLoadMoreProfiles,
+                                    enabled = !isLoadingMoreProfiles,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("econ_gifts_load_more_profiles"),
+                                ) {
+                                    Text(
+                                        text = if (isLoadingMoreProfiles) "Cargando..." else "Cargar más",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     OutlinedTextField(

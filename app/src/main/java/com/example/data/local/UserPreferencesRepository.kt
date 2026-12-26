@@ -62,6 +62,7 @@ class UserPreferencesRepository(private val context: Context) {
         fun giftBannerAckKey(scopeKey: String) = stringPreferencesKey("gift_banner_ack_json_$scopeKey")
         fun seenNotificationIdsKey(scopeKey: String) = stringPreferencesKey("seen_notif_ids_$scopeKey")
         fun seenEventIdsKey(scopeKey: String) = stringPreferencesKey("seen_event_ids_$scopeKey")
+        fun pendingSyncQueueKey(scopeKey: String) = stringPreferencesKey("pending_sync_queue_json_$scopeKey")
         val ECONOMY_SHOW_BALANCE_PUBLICLY = booleanPreferencesKey("economy_show_balance_publicly")
         val ECONOMY_NOTIFY_GIFT_RECEIVED = booleanPreferencesKey("economy_notify_gift_received")
         val ECONOMY_NOTIFY_AUCTION_OUTBID = booleanPreferencesKey("economy_notify_auction_outbid")
@@ -452,6 +453,7 @@ class UserPreferencesRepository(private val context: Context) {
         }
         context.settingsDataStore.edit { prefs ->
             prefs.remove(Keys.giftBannerAckKey(scope))
+            prefs.remove(Keys.pendingSyncQueueKey(scope))
         }
     }
 
@@ -472,6 +474,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs.remove(Keys.giftBannerAckKey(scope))
             prefs.remove(Keys.seenNotificationIdsKey(scope))
             prefs.remove(Keys.seenEventIdsKey(scope))
+            prefs.remove(Keys.pendingSyncQueueKey(scope))
             val uid = userIdOrGuest?.trim().orEmpty()
             if (uid.isNotBlank() && uid != "guest") {
                 if (prefs[Keys.LAST_SYNCED_UID] == uid) prefs.remove(Keys.LAST_SYNCED_UID)
@@ -1217,6 +1220,33 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun clearPendingCloudSync(uid: String?) {
         if (uid.isNullOrBlank()) return
         removePendingCloudSync(uid)
+        clearPendingSyncQueue(uid)
+    }
+
+    suspend fun getPendingSyncQueueJson(uid: String): String? {
+        if (uid.isBlank() || uid == "guest") return null
+        val scope = scopeKeyFor(uid)
+        return context.settingsDataStore.data.first()[Keys.pendingSyncQueueKey(scope)]
+    }
+
+    suspend fun savePendingSyncQueueJson(uid: String, json: String) {
+        if (uid.isBlank() || uid == "guest") return
+        val scope = scopeKeyFor(uid)
+        context.settingsDataStore.edit { prefs ->
+            if (json.isBlank() || json == "{}") {
+                prefs.remove(Keys.pendingSyncQueueKey(scope))
+            } else {
+                prefs[Keys.pendingSyncQueueKey(scope)] = json
+            }
+        }
+    }
+
+    suspend fun clearPendingSyncQueue(uid: String?) {
+        if (uid.isNullOrBlank() || uid == "guest") return
+        val scope = scopeKeyFor(uid)
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(Keys.pendingSyncQueueKey(scope))
+        }
     }
 
     suspend fun markAccountDeletionPending(uid: String) {

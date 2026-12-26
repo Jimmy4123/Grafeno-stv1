@@ -21,9 +21,24 @@ enum class ProfileImageKind(
     val maxDataUriChars: Int,
     val preserveAlpha: Boolean,
 ) {
-    AVATAR(targetWidth = 224, targetHeight = 224, maxDataUriChars = 135_000, preserveAlpha = false),
-    BANNER(targetWidth = 640, targetHeight = 320, maxDataUriChars = 175_000, preserveAlpha = false),
-    FRAME(targetWidth = 256, targetHeight = 256, maxDataUriChars = 175_000, preserveAlpha = true),
+    AVATAR(
+        targetWidth = 192,
+        targetHeight = 192,
+        maxDataUriChars = com.example.core.media.ProfileMediaLimits.MAX_AVATAR_DATA_URI_CHARS,
+        preserveAlpha = false,
+    ),
+    BANNER(
+        targetWidth = 576,
+        targetHeight = 288,
+        maxDataUriChars = com.example.core.media.ProfileMediaLimits.MAX_BANNER_IMAGE_DATA_URI_CHARS,
+        preserveAlpha = false,
+    ),
+    FRAME(
+        targetWidth = 224,
+        targetHeight = 224,
+        maxDataUriChars = com.example.core.media.ProfileMediaLimits.MAX_FRAME_DATA_URI_CHARS,
+        preserveAlpha = true,
+    ),
 }
 
 object ProfileImageProcessor {
@@ -233,21 +248,51 @@ object ProfileImageProcessor {
     }
 
     private fun encodeOpaqueBitmap(bitmap: Bitmap, maxDataUriChars: Int): String? {
-        val qualities = listOf(86, 74, 62, 50)
-        for (q in qualities) {
-            val out = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.JPEG, q, out)
-            val encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-            val candidate = "data:image/jpeg;base64,$encoded"
-            if (candidate.length <= maxDataUriChars) {
-                return candidate
+        // Prefer lossy WebP first (typically 25–35% smaller than JPEG at equivalent quality).
+        val webpFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            @Suppress("DEPRECATION")
+            Bitmap.CompressFormat.WEBP
+        }
+        val scales = listOf(1.0f, 0.82f, 0.68f, 0.54f)
+        val webpQualities = listOf(80, 68, 56, 44, 34)
+        val jpegQualities = listOf(78, 66, 54, 42)
+        for (scale in scales) {
+            val working = if (scale == 1.0f) {
+                bitmap
+            } else {
+                val w = (bitmap.width * scale).roundToInt().coerceAtLeast(64)
+                val h = (bitmap.height * scale).roundToInt().coerceAtLeast(64)
+                Bitmap.createScaledBitmap(bitmap, w, h, true)
+            }
+            try {
+                for (q in webpQualities) {
+                    val out = ByteArrayOutputStream()
+                    if (working.compress(webpFormat, q, out)) {
+                        val candidate = "data:image/webp;base64,${Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)}"
+                        if (candidate.length <= maxDataUriChars) {
+                            return candidate
+                        }
+                    }
+                }
+                for (q in jpegQualities) {
+                    val out = ByteArrayOutputStream()
+                    working.compress(Bitmap.CompressFormat.JPEG, q, out)
+                    val candidate = "data:image/jpeg;base64,${Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)}"
+                    if (candidate.length <= maxDataUriChars) {
+                        return candidate
+                    }
+                }
+            } finally {
+                if (working !== bitmap) working.recycle()
             }
         }
         return null
     }
 
     private fun encodeAlphaBitmap(bitmap: Bitmap, maxDataUriChars: Int): String? {
-        // First try lossless PNG for crisp transparent overlays
+        // First try lossless PNG for crisp transparent overlays when already tiny
         val pngOut = ByteArrayOutputStream()
         bitmap.compress(Bitmap.CompressFormat.PNG, 100, pngOut)
         val pngCandidate = "data:image/png;base64,${Base64.encodeToString(pngOut.toByteArray(), Base64.NO_WRAP)}"
@@ -255,19 +300,32 @@ object ProfileImageProcessor {
             return pngCandidate
         }
 
-        // Fall back to alpha-preserving WebP with progressive quality
+        // Fall back to alpha-preserving WebP with progressive scale and quality steps
         val webpFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Bitmap.CompressFormat.WEBP_LOSSY
         } else {
             @Suppress("DEPRECATION")
             Bitmap.CompressFormat.WEBP
         }
-        for (q in listOf(90, 78, 66, 52, 38)) {
-            val out = ByteArrayOutputStream()
-            bitmap.compress(webpFormat, q, out)
-            val candidate = "data:image/webp;base64,${Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)}"
-            if (candidate.length <= maxDataUriChars) {
-                return candidate
+        for (scale in listOf(1.0f, 0.82f, 0.68f, 0.54f)) {
+            val working = if (scale == 1.0f) {
+                bitmap
+            } else {
+                val w = (bitmap.width * scale).roundToInt().coerceAtLeast(64)
+                val h = (bitmap.height * scale).roundToInt().coerceAtLeast(64)
+                Bitmap.createScaledBitmap(bitmap, w, h, true)
+            }
+            try {
+                for (q in listOf(84, 72, 60, 48, 36, 26)) {
+                    val out = ByteArrayOutputStream()
+                    working.compress(webpFormat, q, out)
+                    val candidate = "data:image/webp;base64,${Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)}"
+                    if (candidate.length <= maxDataUriChars) {
+                        return candidate
+                    }
+                }
+            } finally {
+                if (working !== bitmap) working.recycle()
             }
         }
         return null

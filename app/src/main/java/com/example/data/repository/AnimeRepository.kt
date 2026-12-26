@@ -503,11 +503,13 @@ class AnimeRepository(
             updatedAt = now,
         )
         dao.upsertSavedAnime(entity)
-        dao.deleteSyncTombstone(SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, sourceKey))
+        val savedTombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, sourceKey)
+        val hadSavedTombstone = dao.getSyncTombstone(savedTombstoneKey) != null
+        if (hadSavedTombstone) dao.deleteSyncTombstone(savedTombstoneKey)
         if (detail.genres.isNotEmpty()) {
             preferences.saveAnimeGenres(sourceKey, detail.genres)
         }
-        cloudSync?.pushSavedAnimeAsync(entity)
+        cloudSync?.pushSavedAnimeAsync(entity, hadTombstone = hadSavedTombstone)
         awardPointsIfEligible(
             savedSlug = sourceKey,
             completedSlug = if (status == WatchStatus.COMPLETED) sourceKey else null,
@@ -521,8 +523,10 @@ class AnimeRepository(
             updatedAt = System.currentTimeMillis(),
         )
         dao.upsertSavedAnime(updated)
-        dao.deleteSyncTombstone(SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, slug))
-        cloudSync?.pushSavedAnimeAsync(updated)
+        val savedTombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, slug)
+        val hadSavedTombstone = dao.getSyncTombstone(savedTombstoneKey) != null
+        if (hadSavedTombstone) dao.deleteSyncTombstone(savedTombstoneKey)
+        cloudSync?.pushSavedAnimeAsync(updated, hadTombstone = hadSavedTombstone)
         if (status == WatchStatus.COMPLETED) {
             awardPointsIfEligible(completedSlug = slug)
         }
@@ -575,8 +579,10 @@ class AnimeRepository(
                 updatedAt = now,
             )
             dao.upsertSavedAnime(entity)
-            dao.deleteSyncTombstone(SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, sourceKey))
-            cloudSync?.pushSavedAnimeAsync(entity)
+            val savedTombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_SAVED_ANIME, sourceKey)
+            val hadSavedTombstone = dao.getSyncTombstone(savedTombstoneKey) != null
+            if (hadSavedTombstone) dao.deleteSyncTombstone(savedTombstoneKey)
+            cloudSync?.pushSavedAnimeAsync(entity, hadTombstone = hadSavedTombstone)
             awardPointsIfEligible(savedSlug = sourceKey)
             true
         }
@@ -604,8 +610,10 @@ class AnimeRepository(
                 completed = true,
             )
             dao.upsertWatchHistory(entity)
-            dao.deleteSyncTombstone(SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, key))
-            cloudSync?.pushWatchHistoryAsync(entity)
+            val historyTombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, key)
+            val hadHistoryTombstone = dao.getSyncTombstone(historyTombstoneKey) != null
+            if (hadHistoryTombstone) dao.deleteSyncTombstone(historyTombstoneKey)
+            cloudSync?.pushWatchHistoryAsync(entity, hadTombstone = hadHistoryTombstone)
             val completedTitleSlug = syncLibraryStatusAfterProgress(
                 sourceKey,
                 episodeNumber,
@@ -691,8 +699,10 @@ class AnimeRepository(
             completed = completed,
         )
         dao.upsertWatchHistory(entity)
-        dao.deleteSyncTombstone(SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, key))
-        cloudSync?.pushWatchHistoryAsync(entity)
+        val historyTombstoneKey = SyncTombstoneEntity.keyFor(SyncTombstoneEntity.TYPE_WATCH_HISTORY, key)
+        val hadHistoryTombstone = dao.getSyncTombstone(historyTombstoneKey) != null
+        if (hadHistoryTombstone) dao.deleteSyncTombstone(historyTombstoneKey)
+        cloudSync?.pushWatchHistoryAsync(entity, hadTombstone = hadHistoryTombstone)
         val cachedTotalEpisodes = remote.getCachedAnimeDetail(slug)?.let { detail ->
             detail.episodesCount.coerceAtLeast(detail.episodes.size)
         } ?: 0
@@ -833,6 +843,18 @@ class AnimeRepository(
 
     suspend fun syncCloudNow() {
         cloudSync?.syncNow()
+    }
+
+    suspend fun flushPendingCloudSync(reason: String = "manual") {
+        cloudSync?.flushPendingSync(reason)
+    }
+
+    fun flushPendingCloudSyncAsync(reason: String = "lifecycle") {
+        cloudSync?.flushPendingSyncAsync(reason)
+    }
+
+    suspend fun flushPendingCloudSyncBeforeSignOut() {
+        cloudSync?.flushPendingSyncBeforeSignOut()
     }
 
     suspend fun prepareForSignOut() {
@@ -1030,13 +1052,24 @@ class AnimeRepository(
             saved.watchStatus == WatchStatus.PLAN_TO_WATCH.name -> WatchStatus.WATCHING.name
             else -> saved.watchStatus
         }
+        val nextLastWatchedEpisode = maxOf(saved.lastWatchedEpisode, episodeNumber)
+        if (!com.example.data.remote.firebase.shouldUpdateSavedAnimeAfterProgress(
+                currentWatchStatus = saved.watchStatus,
+                currentLastWatchedEpisode = saved.lastWatchedEpisode,
+                nextWatchStatus = nextStatus,
+                nextLastWatchedEpisode = nextLastWatchedEpisode,
+            )
+        ) {
+            cloudSync?.telemetry?.recordSkippedUnchangedSaved()
+            return if (nextStatus == WatchStatus.COMPLETED.name) slug else null
+        }
         val updated = saved.copy(
             watchStatus = nextStatus,
-            lastWatchedEpisode = maxOf(saved.lastWatchedEpisode, episodeNumber),
+            lastWatchedEpisode = nextLastWatchedEpisode,
             updatedAt = System.currentTimeMillis(),
         )
         dao.upsertSavedAnime(updated)
-        cloudSync?.pushSavedAnimeAsync(updated)
+        cloudSync?.pushSavedAnimeAsync(updated, hadTombstone = false)
         return if (nextStatus == WatchStatus.COMPLETED.name) slug else null
     }
 

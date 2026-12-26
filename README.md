@@ -9,7 +9,7 @@ Aplicación Android nativa escrita en Kotlin y Jetpack Compose bajo arquitectura
 | Componente | Requisito / Versión exacta | Origen en el proyecto |
 |---|---|---|
 | **Sistema Operativo** | Linux, macOS o Windows (x86_64 / ARM64) | — |
-| **JDK (Java Development Kit)** | **JDK 11** o superior (`JavaVersion.VERSION_11`; recomendado JDK 17/21) | `app/build.gradle.kts` |
+| **JDK (Java Development Kit)** | **JDK 17** requerido (compatible con JDK 21; `JavaVersion.VERSION_11` en `app/build.gradle.kts` solo define el *bytecode* de salida) | `gradle/wrapper/gradle-wrapper.properties`, `gradle/libs.versions.toml`, `.github/workflows/release-apk.yml` |
 | **Gradle Wrapper** | **Gradle 9.3.1** (`gradle-9.3.1-bin.zip`, `validateDistributionUrl=true`) | `gradle/wrapper/gradle-wrapper.properties` |
 | **Android Gradle Plugin (AGP)** | **9.1.1** | `gradle/libs.versions.toml` |
 | **Kotlin + Plugins** | **2.4.21** (`kotlin-compose`, `kotlin-serialization`, estilo `official`) | `gradle/libs.versions.toml`, `gradle.properties` |
@@ -25,7 +25,7 @@ Aplicación Android nativa escrita en Kotlin y Jetpack Compose bajo arquitectura
 
 - **`ANDROID_SDK_ROOT`** *(obligatoria)*: Ruta al Android SDK con la plataforma `platforms;android-36.1` y *build-tools* instalados.
   - **Nota**: No crees un archivo `local.properties` si `ANDROID_SDK_ROOT` ya está configurado en el entorno.
-- **`JAVA_HOME`**: Ruta a una instalación válida de JDK 11+ (ej. OpenJDK 17 o 21).
+- **`JAVA_HOME`**: Ruta a una instalación válida de **JDK 17** o **JDK 21** (requerido por Gradle 9.3.1 y AGP 9.1.1; el CI usa Temurin 17).
 - **Firma de Debug**: Se gestiona automáticamente con `debug.keystore` en la raíz del proyecto (`storePassword`/`keyPassword = android`, `keyAlias = androiddebugkey`; decodificable desde `debug.keystore.base64` en CI).
 - **Firma de Release** *(requerida para `assembleRelease` / `bundleRelease`)*:
   - `KEYSTORE_PATH`: Ruta al almacén `.jks` (por defecto `${rootDir}/my-upload-key.jks`).

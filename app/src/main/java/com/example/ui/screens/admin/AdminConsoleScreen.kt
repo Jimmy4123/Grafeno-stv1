@@ -146,6 +146,10 @@ fun AdminConsoleScreen(
     val allEvents by viewModel.allEvents.collectAsStateWithLifecycle()
     val notificationLogs by viewModel.notificationLogs.collectAsStateWithLifecycle()
     val communityUsers by viewModel.communityUsers.collectAsStateWithLifecycle()
+    val communityPaginationState by viewModel.communityPaginationState.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) {
+        viewModel.loadCommunityUsersIfNeeded()
+    }
     val allGrants by viewModel.allGrants.collectAsStateWithLifecycle()
     val allBans by viewModel.allBans.collectAsStateWithLifecycle()
     val economyConfig by viewModel.economyConfig.collectAsStateWithLifecycle()
@@ -492,6 +496,48 @@ fun AdminConsoleScreen(
                                     busy = busy,
                                     onAcknowledgeAlert = viewModel::acknowledgeSecurityAlert,
                                 )
+                            }
+                        }
+
+                        if (selectedTab in setOf(
+                                AdminConsoleTab.GIFTS,
+                                AdminConsoleTab.ECONOMY,
+                                AdminConsoleTab.ROLES,
+                                AdminConsoleTab.CUSTOMIZE,
+                            )
+                        ) {
+                            item(key = "admin_profiles_pagination") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "${communityUsers.size} perfiles",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = KoriPalette.TextSecondary,
+                                    )
+                                    androidx.compose.material3.TextButton(
+                                        onClick = { viewModel.loadCommunityUsersIfNeeded(forceRefresh = true) },
+                                        enabled = !communityPaginationState.isLoading,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("admin_profiles_refresh_button"),
+                                    ) {
+                                        Text("Actualizar")
+                                    }
+                                    if (communityPaginationState.hasMore) {
+                                        androidx.compose.material3.OutlinedButton(
+                                            onClick = { viewModel.loadMoreCommunityUsers() },
+                                            enabled = !communityPaginationState.isLoadingMore,
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("admin_profiles_load_more_button"),
+                                        ) {
+                                            Text(if (communityPaginationState.isLoadingMore) "Cargando..." else "Cargar más")
+                                        }
+                                    }
+                                }
                             }
                         }
 

@@ -1463,6 +1463,7 @@ private fun NativeExoPlayerSurface(
                             episodeNumber = currentEpisodeNumber,
                         )
                         viewModel.flushTelemetry()
+                        viewModel.flushPendingCloudSync("player_stop")
                         exoPlayer.pause()
                         exoPlayer.stop()
                     }
@@ -1494,6 +1495,7 @@ private fun NativeExoPlayerSurface(
                     viewModel.onPlaybackStarted(currentPlaybackSource)
                 } else if (!playing) {
                     viewModel.flushTelemetry()
+                    viewModel.flushPendingCloudSync("player_pause")
                 }
             }
 
@@ -1508,6 +1510,7 @@ private fun NativeExoPlayerSurface(
                         episodeNumber = currentEpisodeNumber,
                     )
                     viewModel.flushTelemetry(resetSegment = true)
+                    viewModel.flushPendingCloudSync("episode_ended")
                     currentOnNextEpisode()
                 }
             }
@@ -1590,6 +1593,7 @@ private fun NativeExoPlayerSurface(
                 episodeNumber = currentEpisodeNumber,
             )
             viewModel.flushTelemetry(resetSegment = true)
+            viewModel.flushPendingCloudSync("player_dispose")
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
@@ -1658,6 +1662,7 @@ private fun NativeExoPlayerSurface(
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
             viewModel.persistProgress(pos, dur, episodeNumber = currentEpisodeNumber)
+            viewModel.flushPendingCloudSync("player_pause_button")
         }
     }
 

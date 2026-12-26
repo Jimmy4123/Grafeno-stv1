@@ -79,12 +79,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.core.network.UrlSecurity
 import com.example.domain.model.AnimeCategory
 import com.example.domain.model.GlobalEventAnnouncement
@@ -206,9 +208,9 @@ fun HomeScreen(
                                         ),
                                     ) {
                                         CatalogFallbackHeroCard(
-                                            title = "No se pudo conectar con animeav1.com",
+                                            title = stringResource(R.string.home_error_connect_title),
                                             description = state.heroErrorMessage
-                                                ?: "Verifica tu conexión o abre un enlace directo.",
+                                                ?: stringResource(R.string.home_error_connect_desc),
                                             isError = true,
                                             onPrimaryClick = viewModel::refresh,
                                             onSearchClick = onOpenSearch,
@@ -399,7 +401,7 @@ fun HomeScreen(
                         frameMediaType = profilePreview.frameMediaType,
                         frameMediaValue = profilePreview.frameMediaValue,
                         onClick = onOpenProfile,
-                        contentDescriptionText = "Abrir perfil y comunidad",
+                        contentDescriptionText = stringResource(R.string.home_open_profile_cd),
                         modifier = Modifier.testTag("home_profile_shortcut"),
                     )
                 }
@@ -427,7 +429,7 @@ fun HomeScreen(
                 },
                 text = {
                     Text(
-                        text = "Continuar",
+                        text = stringResource(R.string.home_continue_fab),
                         fontWeight = FontWeight.Bold,
                     )
                 },
@@ -501,7 +503,7 @@ private fun FilteredCatalogGrid(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Volver a carriles",
+                            contentDescription = stringResource(R.string.home_back_to_lanes_cd),
                             tint = preset.primaryAccent,
                         )
                     }
@@ -515,7 +517,13 @@ private fun FilteredCatalogGrid(
                         )
                         if (state.gridItems.isNotEmpty()) {
                             Text(
-                                text = "${state.gridItems.size} de ${state.gridPagination.totalRecords} títulos • Pág. ${state.gridPagination.currentPage}/${state.gridPagination.totalPages}",
+                                text = stringResource(
+                                    R.string.common_results_pagination,
+                                    state.gridItems.size,
+                                    state.gridPagination.totalRecords,
+                                    state.gridPagination.currentPage,
+                                    state.gridPagination.totalPages,
+                                ),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = KoriPalette.TextSecondary,
                             )
@@ -527,7 +535,7 @@ private fun FilteredCatalogGrid(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Link,
-                            contentDescription = "Abrir enlace HTTPS",
+                            contentDescription = stringResource(R.string.common_open_https_link_cd),
                             tint = preset.primaryAccent,
                         )
                     }
@@ -537,7 +545,7 @@ private fun FilteredCatalogGrid(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Recargar resultados",
+                            contentDescription = stringResource(R.string.home_reload_results_cd),
                             tint = KoriPalette.TextSecondary,
                         )
                     }
@@ -558,7 +566,7 @@ private fun FilteredCatalogGrid(
                     ) {
                         StyledProgressRing()
                         Text(
-                            text = "Cargando títulos del catálogo…",
+                            text = stringResource(R.string.home_loading_catalog),
                             style = MaterialTheme.typography.bodyMedium,
                             color = KoriPalette.TextSecondary,
                             textAlign = TextAlign.Center,
@@ -569,7 +577,7 @@ private fun FilteredCatalogGrid(
         } else if (state.gridErrorMessage != null && state.gridItems.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 CatalogFallbackHeroCard(
-                    title = "No se pudo cargar la sección",
+                    title = stringResource(R.string.home_section_error_title),
                     description = state.gridErrorMessage,
                     isError = true,
                     onPrimaryClick = onRefresh,
@@ -580,8 +588,8 @@ private fun FilteredCatalogGrid(
         } else if (!state.isGridLoading && state.gridItems.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 CatalogFallbackHeroCard(
-                    title = "Sin resultados para estos filtros",
-                    description = "Limpia los filtros activos o busca con filtros avanzados en Buscador.",
+                    title = stringResource(R.string.home_empty_filters_title),
+                    description = stringResource(R.string.home_empty_filters_desc),
                     isError = false,
                     onPrimaryClick = onClearFilters,
                     onSearchClick = onOpenSearch,
@@ -614,7 +622,7 @@ private fun FilteredCatalogGrid(
                                 modifier = Modifier.testTag("load_more_button"),
                             ) {
                                 Text(
-                                    text = "Cargar página ${state.gridPagination.currentPage + 1}",
+                                    text = stringResource(R.string.common_load_page, state.gridPagination.currentPage + 1),
                                     color = preset.primaryAccent,
                                 )
                             }
@@ -637,16 +645,18 @@ fun CatalogFallbackHeroCard(
     technicalHint: String? = null,
     primaryLabel: String? = null,
     primaryIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
-    secondaryLabel: String = "Buscar",
+    secondaryLabel: String? = null,
     secondaryIcon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Rounded.Search,
-    linkLabel: String = "Enlace HTTPS",
+    linkLabel: String? = null,
     primaryTestTag: String = "fallback_retry_button",
     secondaryTestTag: String = "fallback_secondary_button",
     linkTestTag: String = "fallback_link_button",
 ) {
     val preset = LocalArcticTheme.current
     val design = com.example.ui.theme.LocalAppDesign.current
-    val resolvedPrimaryLabel = primaryLabel ?: if (isError) "Reintentar" else "Ver todo"
+    val resolvedPrimaryLabel = primaryLabel ?: stringResource(if (isError) R.string.common_retry else R.string.common_see_all)
+    val resolvedSecondaryLabel = secondaryLabel ?: stringResource(R.string.common_search)
+    val resolvedLinkLabel = linkLabel ?: stringResource(R.string.common_https_link)
     val resolvedPrimaryIcon = primaryIcon ?: Icons.Rounded.Refresh
     GlassCard(
         modifier = Modifier
@@ -743,7 +753,7 @@ fun CatalogFallbackHeroCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = secondaryLabel,
+                        text = resolvedSecondaryLabel,
                         color = KoriPalette.TextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -764,7 +774,7 @@ fun CatalogFallbackHeroCard(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
-                Text(text = linkLabel, color = KoriPalette.TextPrimary)
+                Text(text = resolvedLinkLabel, color = KoriPalette.TextPrimary)
             }
         }
     }
@@ -779,19 +789,20 @@ fun DirectLinkDialog(
     val design = com.example.ui.theme.LocalAppDesign.current
     var input by remember { mutableStateOf("https://animeav1.com/media/one-piece") }
     var validationError by remember { mutableStateOf<String?>(null) }
+    val invalidLinkError = stringResource(R.string.home_direct_link_error)
 
     com.example.ui.theme.StyledAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "Abrir enlace de animeav1.com",
+                text = stringResource(R.string.home_direct_link_title),
                 color = KoriPalette.TextPrimary,
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Introduce una URL HTTPS pública o el slug del anime (ej. one-piece, serial-experiments-lain).",
+                    text = stringResource(R.string.home_direct_link_desc),
                     style = MaterialTheme.typography.bodyMedium,
                     color = KoriPalette.TextSecondary,
                 )
@@ -822,7 +833,7 @@ fun DirectLinkDialog(
                     if (slug != null) {
                         onNavigateSlug(slug)
                     } else {
-                        validationError = "Ingresa un slug válido o URL https:// pública sin rutas internas."
+                        validationError = invalidLinkError
                     }
                 },
                 shape = design.shapes.button,
@@ -831,12 +842,12 @@ fun DirectLinkDialog(
                     contentColor = preset.onPrimaryAccent,
                 ),
             ) {
-                Text("Abrir")
+                Text(stringResource(R.string.common_open))
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancelar", color = KoriPalette.TextSecondary)
+                Text(stringResource(R.string.common_cancel), color = KoriPalette.TextSecondary)
             }
         },
     )

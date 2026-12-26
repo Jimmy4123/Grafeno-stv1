@@ -384,7 +384,10 @@ class FirestoreSyncRepository(
         }
     }
 
-    suspend fun upsertSavedAnime(entity: SavedAnimeEntity): Result<Unit> {
+    suspend fun upsertSavedAnime(
+        entity: SavedAnimeEntity,
+        knownExists: Boolean? = null,
+    ): Result<Unit> {
         val docId = sanitizeFirestoreDocId(entity.slug)
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/saved_anime/$docId"
         return try {
@@ -393,12 +396,12 @@ class FirestoreSyncRepository(
             val docRef = db.collection("users").document(uid).collection("saved_anime").document(docId)
             docPath = docRef.path
             val model = SavedAnimeDoc.fromRoomEntity(entity, uid)
-            val exists = docRef.get().await().exists()
-            if (exists) {
-                docRef.update(model.toUpdateMap()).await()
-            } else {
-                docRef.set(model.toCreateMap(uid)).await()
-            }
+            upsertWithKnownExistence(
+                docRef = docRef,
+                knownExists = knownExists,
+                createMap = { model.toCreateMap(uid) },
+                updateMap = { model.toUpdateMap() },
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -447,7 +450,10 @@ class FirestoreSyncRepository(
         }
     }
 
-    suspend fun upsertWatchHistory(entity: WatchHistoryEntity): Result<Unit> {
+    suspend fun upsertWatchHistory(
+        entity: WatchHistoryEntity,
+        knownExists: Boolean? = null,
+    ): Result<Unit> {
         val docId = sanitizeFirestoreDocId(entity.key)
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/watch_history/$docId"
         return try {
@@ -456,12 +462,12 @@ class FirestoreSyncRepository(
             val docRef = db.collection("users").document(uid).collection("watch_history").document(docId)
             docPath = docRef.path
             val model = WatchHistoryDoc.fromRoomEntity(entity, uid)
-            val exists = docRef.get().await().exists()
-            if (exists) {
-                docRef.update(model.toUpdateMap()).await()
-            } else {
-                docRef.set(model.toCreateMap(uid)).await()
-            }
+            upsertWithKnownExistence(
+                docRef = docRef,
+                knownExists = knownExists,
+                createMap = { model.toCreateMap(uid) },
+                updateMap = { model.toUpdateMap() },
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -510,7 +516,10 @@ class FirestoreSyncRepository(
         }
     }
 
-    suspend fun upsertPlaybackSession(entity: PlaybackSessionEntity): Result<Unit> {
+    suspend fun upsertPlaybackSession(
+        entity: PlaybackSessionEntity,
+        knownExists: Boolean? = null,
+    ): Result<Unit> {
         if (entity.watchedDurationMs <= 0L) return Result.success(Unit)
         val sessionKey = PlaybackSessionDoc.deterministicSessionKey(
             slug = entity.slug,
@@ -523,12 +532,12 @@ class FirestoreSyncRepository(
             val docRef = db.collection("users").document(uid).collection("playback_sessions").document(sessionKey)
             docPath = docRef.path
             val model = PlaybackSessionDoc.fromRoomEntity(entity, uid)
-            val exists = docRef.get().await().exists()
-            if (exists) {
-                docRef.update(model.toUpdateMap()).await()
-            } else {
-                docRef.set(model.toCreateMap(uid)).await()
-            }
+            upsertWithKnownExistence(
+                docRef = docRef,
+                knownExists = knownExists,
+                createMap = { model.toCreateMap(uid) },
+                updateMap = { model.toUpdateMap() },
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -538,7 +547,10 @@ class FirestoreSyncRepository(
         }
     }
 
-    suspend fun upsertSyncTombstone(entity: com.example.data.local.SyncTombstoneEntity): Result<Unit> {
+    suspend fun upsertSyncTombstone(
+        entity: com.example.data.local.SyncTombstoneEntity,
+        knownExists: Boolean? = null,
+    ): Result<Unit> {
         val docId = SyncTombstoneDoc.deterministicDocId(entity.entityType, entity.entityKey)
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/sync_tombstones/$docId"
         return try {
@@ -549,14 +561,18 @@ class FirestoreSyncRepository(
             val docRef = db.collection("users").document(uid).collection("sync_tombstones").document(docId)
             docPath = docRef.path
             val model = SyncTombstoneDoc.fromRoomEntity(entity, uid)
-            val snap = docRef.get().await()
-            if (snap.exists()) {
-                val existingDeletedAt = snap.getLong("deletedAtMs") ?: 0L
-                if (model.deletedAtMs >= existingDeletedAt) {
-                    docRef.update(model.toUpdateMap()).await()
-                }
-            } else {
+            if (knownExists == false) {
                 docRef.set(model.toCreateMap(uid)).await()
+            } else {
+                val snap = docRef.get().await()
+                if (snap.exists()) {
+                    val existingDeletedAt = snap.getLong("deletedAtMs") ?: 0L
+                    if (model.deletedAtMs >= existingDeletedAt) {
+                        docRef.update(model.toUpdateMap()).await()
+                    }
+                } else {
+                    docRef.set(model.toCreateMap(uid)).await()
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -564,6 +580,143 @@ class FirestoreSyncRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docPath)
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Commits coalesced Firestore operations in chunked `WriteBatch` commits (<= 400 ops/batch).
+     * Returns the number of batches committed or failure on first error.
+     */
+    suspend fun commitBatchOperations(
+        operations: List<FirestoreBatchOp>,
+        maxOpsPerBatch: Int = FirestoreBatchPlanner.DEFAULT_MAX_OPS_PER_BATCH,
+    ): Result<Int> {
+        if (operations.isEmpty()) return Result.success(0)
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/batch"
+        return try {
+            val uid = requireUserId()
+            val userDoc = db.collection("users").document(uid)
+            val publicLibraryCol = db.collection("public_profiles").document(uid).collection("public_library")
+            val chunks = FirestoreBatchPlanner.chunkOperations(operations, maxOpsPerBatch)
+            var committed = 0
+            for (chunk in chunks) {
+                val batch = db.batch()
+                for (op in chunk) {
+                    when (op) {
+                        is FirestoreBatchOp.UpsertSaved -> {
+                            val docRef = userDoc.collection("saved_anime").document(sanitizeFirestoreDocId(op.entity.slug))
+                            val model = SavedAnimeDoc.fromRoomEntity(op.entity, uid)
+                            if (op.knownExists == true) {
+                                batch.update(docRef, model.toUpdateMap())
+                            } else {
+                                batch.set(docRef, model.toCreateMap(uid))
+                            }
+                        }
+                        is FirestoreBatchOp.DeleteSaved -> {
+                            batch.delete(userDoc.collection("saved_anime").document(sanitizeFirestoreDocId(op.slug)))
+                        }
+                        is FirestoreBatchOp.UpsertHistory -> {
+                            val docRef = userDoc.collection("watch_history").document(sanitizeFirestoreDocId(op.entity.key))
+                            val model = WatchHistoryDoc.fromRoomEntity(op.entity, uid)
+                            if (op.knownExists == true) {
+                                batch.update(docRef, model.toUpdateMap())
+                            } else {
+                                batch.set(docRef, model.toCreateMap(uid))
+                            }
+                        }
+                        is FirestoreBatchOp.DeleteHistory -> {
+                            batch.delete(userDoc.collection("watch_history").document(sanitizeFirestoreDocId(op.entryKey)))
+                        }
+                        is FirestoreBatchOp.UpsertSession -> {
+                            if (op.entity.watchedDurationMs > 0L) {
+                                val sessionKey = PlaybackSessionDoc.deterministicSessionKey(
+                                    slug = op.entity.slug,
+                                    episodeNumber = op.entity.episodeNumber,
+                                    startedAtMs = op.entity.startedAtMs,
+                                )
+                                val docRef = userDoc.collection("playback_sessions").document(sessionKey)
+                                val model = PlaybackSessionDoc.fromRoomEntity(op.entity, uid)
+                                if (op.knownExists == true) {
+                                    batch.update(docRef, model.toUpdateMap())
+                                } else {
+                                    batch.set(docRef, model.toCreateMap(uid))
+                                }
+                            }
+                        }
+                        is FirestoreBatchOp.UpsertTombstone -> {
+                            val docId = SyncTombstoneDoc.deterministicDocId(op.entity.entityType, op.entity.entityKey)
+                            val docRef = userDoc.collection("sync_tombstones").document(docId)
+                            val model = SyncTombstoneDoc.fromRoomEntity(op.entity, uid)
+                            if (op.knownExists == true) {
+                                batch.update(docRef, model.toUpdateMap())
+                            } else {
+                                batch.set(docRef, model.toCreateMap(uid))
+                            }
+                        }
+                        is FirestoreBatchOp.DeleteTombstone -> {
+                            val docId = SyncTombstoneDoc.deterministicDocId(op.entityType, op.entityKey)
+                            batch.delete(userDoc.collection("sync_tombstones").document(docId))
+                        }
+                        is FirestoreBatchOp.UpsertPublicLibrary -> {
+                            val docRef = publicLibraryCol.document(sanitizeFirestoreDocId(op.entity.slug))
+                            val model = PublicLibraryItemDoc.fromSavedEntity(op.entity, uid)
+                            if (op.knownExists == true) {
+                                batch.update(docRef, model.toUpdateMap())
+                            } else {
+                                batch.set(docRef, model.toCreateMap(uid))
+                            }
+                        }
+                        is FirestoreBatchOp.DeletePublicLibrary -> {
+                            batch.delete(publicLibraryCol.document(sanitizeFirestoreDocId(op.slug)))
+                        }
+                    }
+                }
+                docPath = "${userDoc.path}/batch#$committed"
+                batch.commit().await()
+                committed += 1
+            }
+            Result.success(committed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun upsertWithKnownExistence(
+        docRef: com.google.firebase.firestore.DocumentReference,
+        knownExists: Boolean?,
+        createMap: () -> Map<String, Any>,
+        updateMap: () -> Map<String, Any>,
+    ) {
+        when (knownExists) {
+            true -> try {
+                docRef.update(updateMap()).await()
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                    docRef.set(createMap()).await()
+                } else {
+                    throw e
+                }
+            }
+            false -> try {
+                docRef.set(createMap()).await()
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    docRef.update(updateMap()).await()
+                } else {
+                    throw e
+                }
+            }
+            null -> {
+                val exists = docRef.get().await().exists()
+                if (exists) {
+                    docRef.update(updateMap()).await()
+                } else {
+                    docRef.set(createMap()).await()
+                }
+            }
         }
     }
 

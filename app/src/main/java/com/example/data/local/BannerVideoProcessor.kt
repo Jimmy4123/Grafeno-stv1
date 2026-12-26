@@ -82,12 +82,12 @@ object BannerVideoProcessor {
     )
 
     private val compressionLadder = listOf(
-        VideoPass(width = 480, height = 240, fps = 16, audioBitrateBps = 28_000, audioSampleRate = 24_000, allowAudio = true),
         VideoPass(width = 416, height = 208, fps = 14, audioBitrateBps = 22_000, audioSampleRate = 16_000, allowAudio = true),
         VideoPass(width = 352, height = 176, fps = 12, audioBitrateBps = 16_000, audioSampleRate = 16_000, allowAudio = true),
         VideoPass(width = 320, height = 160, fps = 10, audioBitrateBps = 0, audioSampleRate = 0, allowAudio = false),
-        // Extra safety pass for high-motion 8–10s clips so VBR overshoot still fits inside 380k chars
-        VideoPass(width = 320, height = 160, fps = 8, audioBitrateBps = 0, audioSampleRate = 0, allowAudio = false, bitrateScale = 0.78),
+        VideoPass(width = 320, height = 160, fps = 8, audioBitrateBps = 0, audioSampleRate = 0, allowAudio = false, bitrateScale = 0.72),
+        // Extra safety pass for high-motion 8–10s clips so output reliably fits 150k chars (~110 KB raw)
+        VideoPass(width = 256, height = 128, fps = 7, audioBitrateBps = 0, audioSampleRate = 0, allowAudio = false, bitrateScale = 0.58),
     )
 
     suspend fun inspectVideo(context: Context, uri: Uri): Result<BannerVideoMetadata> = withContext(AppDispatchers.io) {

@@ -583,6 +583,10 @@ internal fun AnimatedImageImportStudioBody(
                         avatarValue = profileContext.avatarValue,
                         username = profileContext.username,
                         sizeHintDp = 152.dp,
+                        contentDescriptionText = androidx.compose.ui.res.stringResource(
+                            com.example.R.string.cd_profile_avatar,
+                            profileContext.username,
+                        ),
                         modifier = Modifier.size(152.dp).clip(CircleShape),
                     )
                 }

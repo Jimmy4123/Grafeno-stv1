@@ -117,6 +117,7 @@ class SettingsViewModel(
     }
 
     suspend fun markSignOutStarted() {
+        repository.flushPendingCloudSyncBeforeSignOut()
         repository.preferences.setAuthSkipped(false)
         repository.preferences.setSuppressAutoSignIn(true)
     }

@@ -227,10 +227,25 @@ class AdminConsoleViewModel(
         .flowOn(AppDispatchers.compute)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val communityUsers: StateFlow<List<PublicUserProfile>> = communityRepo.observePublicProfiles()
-        .map { (it as? CommunityLoadState.Success)?.data.orEmpty() }
+    val communityPaginationState: StateFlow<com.example.data.remote.firebase.PaginatedProfilesState> =
+        communityRepo.sharedProfilesPaginator.state
+
+    val communityUsers: StateFlow<List<PublicUserProfile>> = communityPaginationState
+        .map { it.profiles }
         .flowOn(AppDispatchers.compute)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun loadCommunityUsersIfNeeded(forceRefresh: Boolean = false) {
+        viewModelScope.launch {
+            communityRepo.sharedProfilesPaginator.loadFirstPage(forceRefresh = forceRefresh)
+        }
+    }
+
+    fun loadMoreCommunityUsers() {
+        viewModelScope.launch {
+            communityRepo.sharedProfilesPaginator.loadNextPage()
+        }
+    }
 
     val allGrants: StateFlow<Map<String, UserAdminGrant>> = adminAccess
         .flatMapLatest { access ->
